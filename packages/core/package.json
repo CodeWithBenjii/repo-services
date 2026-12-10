@@ -5,5 +5,11 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "semver": "^7.8.6"
+  },
+  "devDependencies": {
+    "@types/semver": "^7.8.0"
   }
 }
