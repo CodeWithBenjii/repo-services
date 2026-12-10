@@ -2,19 +2,8 @@
   "version": "7",
   "dialect": "sqlite",
   "entries": [
-    {
-      "idx": 0,
-      "version": "6",
-      "when": 1796931294330,
-      "tag": "0000_deep_hammerhead",
-      "breakpoints": true
-    },
-    {
-      "idx": 1,
-      "version": "6",
-      "when": 1796931987848,
-      "tag": "0001_sweet_robbie_robertson",
-      "breakpoints": true
-    }
+    { "idx": 0, "version": "6", "when": 1796931294330, "tag": "0000_deep_hammerhead", "breakpoints": true },
+    { "idx": 1, "version": "6", "when": 1796931987848, "tag": "0001_sweet_robbie_robertson", "breakpoints": true },
+    { "idx": 2, "version": "6", "when": 1797000000000, "tag": "0002_control_plane", "breakpoints": true }
   ]
 }
