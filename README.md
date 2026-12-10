@@ -31,6 +31,7 @@ packages/core          Hashing, tar/zip readers, semver, errors, config
 packages/db            Drizzle schema, migrations, package/blob repository
 packages/storage       Local filesystem content store
 packages/http          Express helpers shared by the registry handlers
+packages/proxy         Pull-through fetch client and shared response cache
 ```
 
 ## Configuration
@@ -46,11 +47,46 @@ Copy `.env.example` to `.env` and set at least `API_KEY`.
 | `DATA_DIR` | `./data` | Blob and upload storage |
 | `DATABASE_PATH` | `./data/registry.db` | SQLite database file |
 | `BASE_URL` | derived from request | Public URL used in generated metadata |
-| `MAX_UPLOAD_BYTES` | `268435456` | Upload size cap (256 MiB) |
+| `MAX_UPLOAD_BYTES` | `1073741824` | Upload size cap (1 GiB) |
 
 Authentication accepts the key as a Bearer token, as the password of HTTP Basic
 auth, or as the raw `Authorization` value. The username of Basic auth may be
 the owner name or the API key itself.
+
+## Proxying and caching
+
+Registries act as pull-through caches. Local packages always win; on a local
+miss the request is fetched from the configured upstream, stored in the shared
+blob store, and indexed in `proxy_cache` for later requests. Metadata uses a
+short TTL, artifacts a longer one, and stale cache entries are served if the
+upstream is unavailable.
+
+| Variable | Default | Description |
+| - | - | - |
+| `PROXY_ENABLED` | `true` | Enable all upstream proxy lookups |
+| `PROXY_TIMEOUT_MS` | `30000` | Upstream request deadline |
+| `PROXY_METADATA_TTL_SECONDS` | `600` | TTL for packuments, indexes and tags |
+| `PROXY_ARTIFACT_TTL_SECONDS` | `604800` | TTL for cached artifacts (7 days) |
+| `PROXY_MAX_ENTRY_BYTES` | `1073741824` | Largest single cached object (1 GiB) |
+| `PROXY_MAX_CACHE_BYTES` | `5368709120` | Total proxy cache budget (5 GiB) |
+| `UPSTREAM_NPM` | `https://registry.npmjs.org` | npm registry; `UPSTREAM_NPM_TOKEN` is optional |
+| `UPSTREAM_CARGO_INDEX` | `https://index.crates.io` | Cargo sparse index |
+| `UPSTREAM_CARGO_DL` | `https://static.crates.io/crates` | Cargo crate download base |
+| `UPSTREAM_CARGO_API` | `https://crates.io` | Cargo search and owners API |
+| `UPSTREAM_GO` | `https://proxy.golang.org` | Go module proxy |
+| `UPSTREAM_RUBYGEMS` | `https://rubygems.org` | RubyGems index and gems |
+| `UPSTREAM_HELM` | – | Helm repository URL; set to enable |
+| `UPSTREAM_SWIFT` | – | Swift package registry URL; set to enable |
+| `UPSTREAM_CONTAINER` | `https://registry-1.docker.io` | OCI registry upstream |
+| `UPSTREAM_CONTAINER_TOKEN_URL` | `https://auth.docker.io/token` | OCI token service |
+| `UPSTREAM_CONTAINER_SERVICE` | `registry.docker.io` | OCI token service name |
+| `UPSTREAM_CONTAINER_NAMESPACE` | `library` | Namespace for single-segment image names |
+| `UPSTREAM_CONTAINER_USERNAME` / `_PASSWORD` | – | Optional OCI upstream credentials |
+
+Set an individual upstream URL to an empty string to disable proxy lookups for
+that registry while keeping the others enabled. Cached metadata is revalidated
+after its TTL, cached artifacts are evicted oldest-first when the cache budget
+is exceeded, and expired entries are purged periodically.
 
 ## Development
 

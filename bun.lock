@@ -17,6 +17,7 @@
         "@repo-services/core": "workspace:*",
         "@repo-services/db": "workspace:*",
         "@repo-services/http": "workspace:*",
+        "@repo-services/proxy": "workspace:*",
         "@repo-services/storage": "workspace:*",
         "busboy": "^1.6.0",
         "drizzle-orm": "^0.45.4",
@@ -56,6 +57,16 @@
       },
       "devDependencies": {
         "@types/express": "^5.0.6",
+      },
+    },
+    "packages/proxy": {
+      "name": "@repo-services/proxy",
+      "version": "0.1.0",
+      "dependencies": {
+        "@repo-services/core": "workspace:*",
+        "@repo-services/db": "workspace:*",
+        "@repo-services/storage": "workspace:*",
+        "drizzle-orm": "^0.45.4",
       },
     },
     "packages/storage": {
@@ -130,6 +141,8 @@
     "@repo-services/db": ["@repo-services/db@workspace:packages/db"],
 
     "@repo-services/http": ["@repo-services/http@workspace:packages/http"],
+
+    "@repo-services/proxy": ["@repo-services/proxy@workspace:packages/proxy"],
 
     "@repo-services/server": ["@repo-services/server@workspace:apps/server"],
 

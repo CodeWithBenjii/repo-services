@@ -12,9 +12,21 @@ import { Router, type Request, type Response } from "express";
 
 import { readAccess, writeAccess, type RegistryContext } from "../auth";
 import { param, parseMetadata, serveBlob } from "../registry-helpers";
+import { proxyBuffer, readCacheBody, sendProxyBuffer, sendProxyFile } from "../upstream";
 
 const NAME_PATTERN = /^[a-zA-Z][a-zA-Z0-9-_]{0,63}$/;
 const YANKED_PROPERTY = "cargo.yanked";
+
+function cargoUpstream(ctx: RegistryContext) {
+  return ctx.config.proxy.enabled ? ctx.config.proxy.cargo : undefined;
+}
+
+function indexPath(name: string): string {
+  if (name.length === 1) return `1/${name}`;
+  if (name.length === 2) return `2/${name}`;
+  if (name.length === 3) return `3/${name[0]}/${name}`;
+  return `${name.slice(0, 2)}/${name.slice(2, 4)}/${name}`;
+}
 
 interface CargoDependency {
   name: string;
@@ -94,7 +106,18 @@ export function createCargoRouter(ctx: RegistryContext): Router {
     cargoHandler(async (req, res) => {
       const name = param(req, "package");
       const pkg = ctx.store.getPackage(ctx.config.owner, "cargo", name);
-      if (!pkg) throw notFound("package not found");
+      if (!pkg) {
+        const upstream = cargoUpstream(ctx);
+        if (upstream) {
+          const url = `${upstream.indexUrl}/${indexPath(name.toLowerCase())}`;
+          await sendProxyBuffer(ctx, res, url, {
+            cacheKey: `cargo:index:${url}`,
+            contentType: "text/plain; charset=utf-8",
+          });
+          return;
+        }
+        throw notFound("package not found");
+      }
 
       const lines: string[] = [];
       for (const version of ctx.store.getVersions(pkg.id)) {
@@ -151,6 +174,47 @@ export function createCargoRouter(ctx: RegistryContext): Router {
         });
       }
 
+      const upstream = cargoUpstream(ctx);
+      if (upstream) {
+        const params = new URLSearchParams({
+          q: query,
+          page: String(page),
+          per_page: String(perPage),
+        });
+        const url = `${upstream.apiUrl}/api/v1/crates?${params.toString()}`;
+        if (page > 1) {
+          await sendProxyBuffer(ctx, res, url, { cacheKey: `cargo:search:${url}` });
+          return;
+        }
+        try {
+          const entry = await proxyBuffer(ctx, url, {
+            cacheKey: `cargo:search:${url}`,
+          });
+          const parsed = JSON.parse((await readCacheBody(ctx, entry)).toString("utf8")) as {
+            crates?: { name: string; max_version: string; description: string }[];
+            meta?: { total?: number };
+          };
+
+          const localNames = new Set(crates.map((crate) => crate.name));
+          for (const crate of parsed.crates ?? []) {
+            if (localNames.has(crate.name)) continue;
+            crates.push(crate);
+            localNames.add(crate.name);
+          }
+
+          sendJson(res, 200, {
+            crates: crates.slice(0, perPage),
+            meta: {
+              total:
+                crates.length + Math.max(0, Number(parsed.meta?.total ?? 0) - (parsed.crates?.length ?? 0)),
+            },
+          });
+          return;
+        } catch {
+          // fall back to local results when the upstream is unavailable
+        }
+      }
+
       const start = (page - 1) * perPage;
       sendJson(res, 200, {
         crates: crates.slice(start, start + perPage),
@@ -164,7 +228,15 @@ export function createCargoRouter(ctx: RegistryContext): Router {
     read,
     cargoHandler(async (req, res) => {
       const pkg = ctx.store.getPackage(ctx.config.owner, "cargo", param(req, "package"));
-      if (!pkg) throw notFound("package not found");
+      if (!pkg) {
+        const upstream = cargoUpstream(ctx);
+        if (upstream) {
+          const url = `${upstream.apiUrl}/api/v1/crates/${encodeURIComponent(param(req, "package"))}/owners`;
+          await sendProxyBuffer(ctx, res, url, { cacheKey: `cargo:owners:${url}` });
+          return;
+        }
+        throw notFound("package not found");
+      }
       sendJson(res, 200, {
         users: [{ id: 1, login: ctx.config.owner, name: ctx.config.owner }],
       });
@@ -175,17 +247,25 @@ export function createCargoRouter(ctx: RegistryContext): Router {
     "/api/v1/crates/:package/:version/download",
     read,
     cargoHandler(async (req, res) => {
-      const version = ctx.store.getVersionByName(
-        ctx.config.owner,
-        "cargo",
-        param(req, "package"),
-        param(req, "version"),
-      );
-      if (!version) throw notFound("package not found");
+      const name = param(req, "package");
+      const versionValue = param(req, "version");
+      const version = ctx.store.getVersionByName(ctx.config.owner, "cargo", name, versionValue);
+      const filename = `${name}-${versionValue}.crate`.toLowerCase();
+      const file = version ? ctx.store.getFile(version.id, filename) : undefined;
 
-      const filename = `${param(req, "package")}-${param(req, "version")}.crate`.toLowerCase();
-      const file = ctx.store.getFile(version.id, filename);
-      if (!file) throw notFound("package file not found");
+      if (!file) {
+        const upstream = cargoUpstream(ctx);
+        if (upstream) {
+          const url = `${upstream.downloadUrl}/${encodeURIComponent(name)}/${encodeURIComponent(filename)}`;
+          await sendProxyFile(ctx, res, url, {
+            cacheKey: `cargo:crate:${url}`,
+            contentType: "application/gzip",
+            filename,
+          });
+          return;
+        }
+        throw notFound(version ? "package file not found" : "package not found");
+      }
 
       serveBlob(res, ctx, file.blob, {
         contentType: "application/gzip",

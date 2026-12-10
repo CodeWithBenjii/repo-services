@@ -1,6 +1,7 @@
 import type { AppConfig } from "@repo-services/core";
 import { safeEqual } from "@repo-services/core";
 import type { Db, PackageStore } from "@repo-services/db";
+import type { ProxyCache } from "@repo-services/proxy";
 import { parseCredentials } from "@repo-services/http";
 import type { ContentStore } from "@repo-services/storage";
 import type { NextFunction, Request, RequestHandler, Response } from "express";
@@ -10,6 +11,7 @@ export interface RegistryContext {
   db: Db;
   store: PackageStore;
   content: ContentStore;
+  proxy: ProxyCache;
 }
 
 function unauthorized(res: Response, realm = "Repo Services"): void {

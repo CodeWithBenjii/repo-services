@@ -9,11 +9,13 @@ import {
   type HashedFile,
 } from "@repo-services/core";
 import type { BlobRow, FileRow, VersionRow } from "@repo-services/db";
+import { fetchUpstreamBuffer, fetchUpstreamFile, fetchUpstreamHead } from "@repo-services/proxy";
 import { asyncHandler, guessBaseUrl, readRequestBody, sendJson } from "@repo-services/http";
 import { Router, type Request, type Response } from "express";
 
 import { type RegistryContext } from "../auth";
-import { serveBlob } from "../registry-helpers";
+import { serveBlob, serveCacheEntry } from "../registry-helpers";
+import { readCacheBody } from "../upstream";
 
 const MAX_MANIFEST_SIZE = 10 * 1024 * 1024;
 const MANIFEST_FILENAME = "manifest.json";
@@ -317,6 +319,253 @@ function parseContentRange(value: string | undefined): { start: number; end: num
   return { start: Number(match[1]), end: Number(match[2]) };
 }
 
+const CONTAINER_ACCEPT = [
+  "application/vnd.oci.image.manifest.v1+json",
+  "application/vnd.oci.image.index.v1+json",
+  "application/vnd.docker.distribution.manifest.v2+json",
+  "application/vnd.docker.distribution.manifest.list.v2+json",
+  "application/json",
+].join(", ");
+
+const containerTokens = new Map<string, { token: string; expiresAt: number }>();
+
+function containerUpstream(ctx: RegistryContext) {
+  return ctx.config.proxy.enabled ? ctx.config.proxy.container : undefined;
+}
+
+function upstreamRepo(ctx: RegistryContext, image: string): string {
+  const upstream = containerUpstream(ctx)!;
+  const parts = image.split("/");
+  return parts.length === 1 ? `${upstream.namespace}/${image}` : image;
+}
+
+function authHeaders(token: string | null): Record<string, string> {
+  return token ? { authorization: `Bearer ${token}` } : {};
+}
+
+function containerReference(reference: string): string {
+  return encodeURIComponent(reference).replace(/%3A/gi, ":");
+}
+
+async function getContainerToken(
+  ctx: RegistryContext,
+  repo: string,
+  force = false,
+): Promise<string | null> {
+  const upstream = containerUpstream(ctx);
+  if (!upstream) return null;
+
+  const key = `${upstream.tokenUrl}|${repo}|${upstream.username ?? ""}`;
+  const cached = containerTokens.get(key);
+  if (!force && cached && cached.expiresAt > Date.now()) return cached.token;
+
+  const url = new URL(upstream.tokenUrl);
+  url.searchParams.set("service", upstream.service);
+  url.searchParams.set("scope", `repository:${repo}:pull`);
+
+  const headers: Record<string, string> = {};
+  if (upstream.username !== undefined) {
+    headers.authorization = `Basic ${Buffer.from(`${upstream.username}:${upstream.password ?? ""}`).toString("base64")}`;
+  }
+
+  const result = await fetchUpstreamBuffer(url.toString(), {
+    headers,
+    timeoutMs: ctx.config.proxy.timeoutMs,
+    maxBytes: 1024 * 1024,
+  });
+  if (result.status !== 200) return null;
+
+  try {
+    const data = JSON.parse(result.body.toString("utf8")) as {
+      token?: string;
+      access_token?: string;
+      expires_in?: number;
+    };
+    const token = data.token ?? data.access_token;
+    if (!token) return null;
+    const ttl = Math.max(60_000, (data.expires_in ?? 300) * 1000 - 30_000);
+    containerTokens.set(key, { token, expiresAt: Date.now() + ttl });
+    return token;
+  } catch {
+    return null;
+  }
+}
+
+async function proxyContainerManifest(
+  ctx: RegistryContext,
+  res: Response,
+  image: string,
+  reference: string,
+  method: string,
+): Promise<boolean> {
+  const upstream = containerUpstream(ctx);
+  if (!upstream) return false;
+
+  const repo = upstreamRepo(ctx, image);
+  const url = `${upstream.url}/v2/${repo}/manifests/${containerReference(reference)}`;
+  const request = (token: string | null) =>
+    fetchUpstreamBuffer(url, {
+      headers: { ...authHeaders(token), accept: CONTAINER_ACCEPT },
+      timeoutMs: ctx.config.proxy.timeoutMs,
+      maxBytes: MAX_MANIFEST_SIZE,
+    });
+
+  let token = await getContainerToken(ctx, repo);
+  let result = await request(token);
+  if (result.status === 401) {
+    token = await getContainerToken(ctx, repo, true);
+    result = await request(token);
+  }
+
+  if (result.status === 404) return false;
+  if (result.status < 200 || result.status >= 300) {
+    throw new OciError("MANIFEST_UNKNOWN", `upstream responded with ${result.status}`, 502);
+  }
+
+  if (method === "HEAD") {
+    res.setHeader("Content-Type", result.headers["content-type"] ?? "application/octet-stream");
+    ociHeaders(res, 200, {
+      digest: result.headers["docker-content-digest"] ?? `sha256:${sha256Hex(result.body)}`,
+      contentLength: Number(result.headers["content-length"] ?? result.body.length),
+    });
+    res.end();
+    return true;
+  }
+
+  const entry = await ctx.proxy.putBuffer(`container:manifest:${url}`, url, {
+    status: 200,
+    contentType: result.headers["content-type"] ?? "application/octet-stream",
+    headers: result.headers,
+    body: result.body,
+    kind: isDigest(reference) ? "artifact" : "metadata",
+  });
+
+  serveCacheEntry(res, ctx, entry, {
+    extraHeaders: {
+      "Docker-Content-Digest": `sha256:${entry.blob.hashSha256}`,
+      "Docker-Distribution-Api-Version": "registry/2.0",
+    },
+  });
+  return true;
+}
+
+async function proxyContainerBlob(
+  ctx: RegistryContext,
+  res: Response,
+  image: string,
+  digest: string,
+  method: string,
+): Promise<boolean> {
+  const upstream = containerUpstream(ctx);
+  if (!upstream || !isDigest(digest)) return false;
+
+  const repo = upstreamRepo(ctx, image);
+  const url = `${upstream.url}/v2/${repo}/blobs/${digest}`;
+  let token = await getContainerToken(ctx, repo);
+
+  if (method === "HEAD") {
+    let result = await fetchUpstreamHead(url, {
+      headers: authHeaders(token),
+      timeoutMs: ctx.config.proxy.timeoutMs,
+    });
+    if (result.status === 401) {
+      token = await getContainerToken(ctx, repo, true);
+      result = await fetchUpstreamHead(url, {
+        headers: authHeaders(token),
+        timeoutMs: ctx.config.proxy.timeoutMs,
+      });
+    }
+    if (result.status !== 200) return false;
+
+    res.setHeader("Content-Type", "application/octet-stream");
+    ociHeaders(res, 200, {
+      digest,
+      contentLength: Number(result.headers["content-length"] ?? 0),
+    });
+    res.end();
+    return true;
+  }
+
+  const request = (authToken: string | null) =>
+    fetchUpstreamFile(url, {
+      headers: authHeaders(authToken),
+      timeoutMs: ctx.config.proxy.timeoutMs,
+      maxBytes: ctx.config.proxy.maxEntryBytes,
+      tempDir: ctx.config.tempDir,
+    });
+
+  let result = await request(token);
+  if (result.status === 401) {
+    await result.hashed?.dispose();
+    token = await getContainerToken(ctx, repo, true);
+    result = await request(token);
+  }
+
+  if (result.status !== 200 || !result.hashed) {
+    await result.hashed?.dispose();
+    return false;
+  }
+
+  const entry = await ctx.proxy.putFile(`container:blob:${url}`, url, {
+    status: 200,
+    contentType: "application/octet-stream",
+    headers: result.headers,
+    hashed: result.hashed,
+    kind: "artifact",
+  });
+
+  serveCacheEntry(res, ctx, entry, {
+    contentType: "application/octet-stream",
+    extraHeaders: {
+      "Docker-Content-Digest": digest,
+      "Docker-Distribution-Api-Version": "registry/2.0",
+    },
+  });
+  return true;
+}
+
+async function upstreamContainerTags(
+  ctx: RegistryContext,
+  image: string,
+): Promise<string[] | null> {
+  const upstream = containerUpstream(ctx);
+  if (!upstream) return null;
+
+  const repo = upstreamRepo(ctx, image);
+  const url = `${upstream.url}/v2/${repo}/tags/list`;
+  const request = (token: string | null) =>
+    fetchUpstreamBuffer(url, {
+      headers: authHeaders(token),
+      timeoutMs: ctx.config.proxy.timeoutMs,
+      maxBytes: 8 * 1024 * 1024,
+    });
+
+  let token = await getContainerToken(ctx, repo);
+  let result = await request(token);
+  if (result.status === 401) {
+    token = await getContainerToken(ctx, repo, true);
+    result = await request(token);
+  }
+  if (result.status !== 200) return null;
+
+  try {
+    const entry = await ctx.proxy.putBuffer(`container:tags:${url}`, url, {
+      status: 200,
+      contentType: "application/json",
+      headers: result.headers,
+      body: result.body,
+      kind: "metadata",
+    });
+    const data = JSON.parse((await readCacheBody(ctx, entry)).toString("utf8")) as {
+      tags?: unknown;
+    };
+    if (!Array.isArray(data.tags)) return [];
+    return data.tags.filter((tag): tag is string => typeof tag === "string");
+  } catch {
+    return null;
+  }
+}
+
 export function createContainerRouter(ctx: RegistryContext): Router {
   const router = Router();
 
@@ -419,13 +668,22 @@ export function createContainerRouter(ctx: RegistryContext): Router {
         if (method !== "GET") throw new OciError("UNSUPPORTED", "method not allowed", 405);
 
         const pkg = ctx.store.getPackage(ctx.config.owner, "container", image);
-        if (!pkg) throw new OciError("NAME_UNKNOWN", "repository name not known", 404);
+        const localTags = pkg
+          ? ctx.store
+              .getVersions(pkg.id)
+              .filter(
+                (version) =>
+                  ctx.store.getProperties("version", version.id, PROPERTY_TAGGED).length > 0,
+              )
+              .map((version) => version.version)
+          : [];
 
-        const tags = ctx.store
-          .getVersions(pkg.id)
-          .filter((version) => ctx.store.getProperties("version", version.id, PROPERTY_TAGGED).length > 0)
-          .map((version) => version.version)
-          .sort();
+        const upstreamTags = await upstreamContainerTags(ctx, image);
+        if (!pkg && upstreamTags === null) {
+          throw new OciError("NAME_UNKNOWN", "repository name not known", 404);
+        }
+
+        const tags = [...new Set([...localTags, ...(upstreamTags ?? [])])].sort();
 
         const limitValue = req.query.n === undefined ? -1 : Number.parseInt(String(req.query.n), 10);
         const last = typeof req.query.last === "string" ? req.query.last : "";
@@ -583,7 +841,12 @@ export function createContainerRouter(ctx: RegistryContext): Router {
         if (!isDigest(digest)) throw new OciError("DIGEST_INVALID", "invalid digest", 400);
 
         const found = findImageBlob(ctx, image, digest);
-        if (!found) throw new OciError("BLOB_UNKNOWN", "blob unknown to registry", 404);
+        if (!found) {
+          if (method === "GET" || method === "HEAD") {
+            if (await proxyContainerBlob(ctx, res, image, digest, method)) return;
+          }
+          throw new OciError("BLOB_UNKNOWN", "blob unknown to registry", 404);
+        }
 
         if (method === "HEAD") {
           res.setHeader("Content-Type", "application/octet-stream");
@@ -748,11 +1011,8 @@ export function createContainerRouter(ctx: RegistryContext): Router {
 
         if (method === "HEAD" || method === "GET") {
           if (!found) {
-            throw new OciError(
-              method === "HEAD" ? "MANIFEST_UNKNOWN" : "MANIFEST_UNKNOWN",
-              "manifest unknown to registry",
-              404,
-            );
+            if (await proxyContainerManifest(ctx, res, image, reference, method)) return;
+            throw new OciError("MANIFEST_UNKNOWN", "manifest unknown to registry", 404);
           }
 
           const metadata = ctx.store.getProperty("file", found.file.id, PROPERTY_MEDIA_TYPE);

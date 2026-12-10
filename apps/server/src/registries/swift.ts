@@ -13,9 +13,12 @@ import {
 import { asyncHandler, guessBaseUrl, sendJson } from "@repo-services/http";
 import { Router, type Response } from "express";
 
+import { fetchUpstreamBuffer } from "@repo-services/proxy";
+
 import type { RegistryContext } from "../auth";
 import { readMultipart } from "../multipart";
-import { parseMetadata, serveBlob } from "../registry-helpers";
+import { parseMetadata, serveBlob, serveCacheEntry } from "../registry-helpers";
+import { proxyBuffer, sendProxyBuffer, sendProxyFile } from "../upstream";
 
 const ACCEPT_JSON = "application/vnd.swift.registry.v1+json";
 const ACCEPT_SWIFT = "application/vnd.swift.registry.v1+swift";
@@ -34,6 +37,10 @@ const MAX_MANIFEST_SIZE = MAX_MANIFEST_FILES * MAX_MANIFEST_FILE_SIZE;
 const PROPERTY_SCOPE = "swift.scope";
 const PROPERTY_NAME = "swift.name";
 const PROPERTY_REPOSITORY_URL = "swift.repository_url";
+
+function swiftUpstream(ctx: RegistryContext) {
+  return ctx.config.proxy.enabled ? ctx.config.proxy.swift : undefined;
+}
 
 interface SwiftManifest {
   content: string;
@@ -274,7 +281,19 @@ export function createSwiftRouter(ctx: RegistryContext): Router {
               .filter((name): name is string => Boolean(name)),
           ),
         ];
-        if (identifiers.length === 0) throw notFound("package not found");
+        if (identifiers.length === 0) {
+          const upstream = swiftUpstream(ctx);
+          if (upstream) {
+            const target = `${upstream.url}/identifiers?url=${encodeURIComponent(url)}`;
+            await sendProxyBuffer(ctx, res, target, {
+              cacheKey: `swift:${target}`,
+              headers: { accept: ACCEPT_JSON },
+              contentType: ACCEPT_JSON,
+            });
+            return;
+          }
+          throw notFound("package not found");
+        }
 
         sendHeaders(res);
         sendJson(res, 200, { identifiers });
@@ -342,7 +361,35 @@ export function createSwiftRouter(ctx: RegistryContext): Router {
         if (!checkAccept(req, res, ACCEPT_JSON)) return;
 
         const versions = ctx.store.getVersionsByName(ctx.config.owner, "swift", packageId);
-        if (versions.length === 0) throw notFound("package not found");
+        if (versions.length === 0) {
+          const upstream = swiftUpstream(ctx);
+          if (upstream) {
+            const target = `${upstream.url}/${encodeURIComponent(scope)}/${encodeURIComponent(name)}`;
+            const entry = await proxyBuffer(ctx, target, {
+              cacheKey: `swift:${target}`,
+              headers: { accept: ACCEPT_JSON },
+              contentType: ACCEPT_JSON,
+              transform: (body) => {
+                try {
+                  const parsed = JSON.parse(body.toString("utf8")) as {
+                    releases?: Record<string, { url?: string }>;
+                  };
+                  for (const [version, release] of Object.entries(parsed.releases ?? {})) {
+                    if (release && typeof release === "object") {
+                      release.url = `${registryBase}/${encodeURIComponent(scope)}/${encodeURIComponent(name)}/${encodeURIComponent(version)}`;
+                    }
+                  }
+                  return Buffer.from(JSON.stringify(parsed));
+                } catch {
+                  return body;
+                }
+              },
+            });
+            serveCacheEntry(res, ctx, entry, { contentType: ACCEPT_JSON });
+            return;
+          }
+          throw notFound("package not found");
+        }
 
         const sorted = [...versions].sort((a, b) => compareVersions(a.version, b.version));
 
@@ -367,10 +414,22 @@ export function createSwiftRouter(ctx: RegistryContext): Router {
           if (!checkAccept(req, res, ACCEPT_ZIP)) return;
           const versionValue = requested.slice(0, -4);
           const version = ctx.store.getVersionByName(ctx.config.owner, "swift", packageId, versionValue);
-          if (!version) throw notFound("package not found");
+          const files = version ? ctx.store.getFiles(version.id) : [];
 
-          const files = ctx.store.getFiles(version.id);
-          if (files.length === 0) throw notFound("package file not found");
+          if (files.length === 0) {
+            const upstream = swiftUpstream(ctx);
+            if (upstream) {
+              const target = `${upstream.url}/${encodeURIComponent(scope)}/${encodeURIComponent(name)}/${encodeURIComponent(versionValue)}.zip`;
+              await sendProxyFile(ctx, res, target, {
+                cacheKey: `swift:${target}`,
+                headers: { accept: ACCEPT_ZIP },
+                contentType: "application/zip",
+                filename: `${name}-${versionValue}.zip`,
+              });
+              return;
+            }
+            throw notFound(version ? "package file not found" : "package not found");
+          }
 
           sendHeaders(res, { digest: files[0].blob.hashSha256 });
           serveBlob(res, ctx, files[0].blob, {
@@ -384,10 +443,23 @@ export function createSwiftRouter(ctx: RegistryContext): Router {
         if (!checkAccept(req, res, ACCEPT_JSON)) return;
         const versionValue = requested.endsWith(".json") ? requested.slice(0, -5) : requested;
         const version = ctx.store.getVersionByName(ctx.config.owner, "swift", packageId, versionValue);
-        if (!version) throw notFound("package not found");
+        const files = version ? ctx.store.getFiles(version.id) : [];
 
-        const files = ctx.store.getFiles(version.id);
-        if (files.length === 0) throw notFound("package file not found");
+        if (files.length === 0) {
+          const upstream = swiftUpstream(ctx);
+          if (upstream) {
+            const target = `${upstream.url}/${encodeURIComponent(scope)}/${encodeURIComponent(name)}/${encodeURIComponent(versionValue)}`;
+            await sendProxyBuffer(ctx, res, target, {
+              cacheKey: `swift:${target}`,
+              headers: { accept: ACCEPT_JSON },
+              contentType: ACCEPT_JSON,
+            });
+            return;
+          }
+          throw notFound(version ? "package file not found" : "package not found");
+        }
+
+        if (!version) throw notFound("package not found");
 
         const metadata = parseMetadata<SwiftMetadata>(version.metadataJson) ?? { author: {}, manifests: {} };
         const repositoryUrls = ctx.store
@@ -439,18 +511,58 @@ export function createSwiftRouter(ctx: RegistryContext): Router {
         if (!checkAccept(req, res, ACCEPT_SWIFT)) return;
 
         const versionValue = rest[0];
-        const version = ctx.store.getVersionByName(ctx.config.owner, "swift", packageId, versionValue);
-        if (!version) throw notFound("package not found");
-
-        const metadata = parseMetadata<SwiftMetadata>(version.metadataJson);
         const requestedSwift = typeof req.query["swift-version"] === "string"
           ? req.query["swift-version"].trim()
           : "";
         if (requestedSwift) requireSwiftVersion(requestedSwift);
         const swiftVersion = requestedSwift ? trimSwiftVersion(requestedSwift) : "";
 
+        const version = ctx.store.getVersionByName(ctx.config.owner, "swift", packageId, versionValue);
+        const metadata = version
+          ? parseMetadata<SwiftMetadata>(version.metadataJson)
+          : null;
         const manifest = metadata?.manifests?.[swiftVersion];
+
         if (!manifest) {
+          const upstream = swiftUpstream(ctx);
+          if (upstream) {
+            const query = requestedSwift
+              ? `?swift-version=${encodeURIComponent(requestedSwift)}`
+              : "";
+            const target = `${upstream.url}/${encodeURIComponent(scope)}/${encodeURIComponent(name)}/${encodeURIComponent(versionValue)}/Package.swift${query}`;
+            const result = await fetchUpstreamBuffer(target, {
+              headers: { accept: ACCEPT_SWIFT },
+              timeoutMs: ctx.config.proxy.timeoutMs,
+              maxBytes: 4 * 1024 * 1024,
+              redirect: "manual",
+            });
+
+            if (result.status === 302 || result.status === 303) {
+              sendHeaders(res, {
+                location: `${registryBase}/${encodeURIComponent(scope)}/${encodeURIComponent(name)}/${encodeURIComponent(versionValue)}/Package.swift`,
+              });
+              res.status(303).end();
+              return;
+            }
+
+            if (result.status === 200) {
+              sendHeaders(res);
+              const entry = await ctx.proxy.putBuffer(`swift:${target}`, target, {
+                status: 200,
+                contentType: "text/x-swift",
+                headers: result.headers,
+                body: result.body,
+                kind: "metadata",
+              });
+              serveCacheEntry(res, ctx, entry, {
+                contentType: "text/x-swift",
+                filename: swiftVersion ? `Package@swift-${swiftVersion}.swift` : "Package.swift",
+              });
+              return;
+            }
+          }
+
+          if (!version) throw notFound("package not found");
           sendHeaders(res, {
             location: `${registryBase}/${encodeURIComponent(scope)}/${encodeURIComponent(name)}/${encodeURIComponent(versionValue)}/Package.swift`,
           });
@@ -458,6 +570,7 @@ export function createSwiftRouter(ctx: RegistryContext): Router {
           return;
         }
 
+        if (!version) throw notFound("package not found");
         sendHeaders(res);
         serveManifest(
           res,

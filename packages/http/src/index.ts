@@ -37,6 +37,8 @@ export interface ServeFileOptions {
   filename?: string;
   lastModified?: Date;
   headers?: Record<string, string>;
+  etag?: boolean;
+  cacheControl?: boolean;
 }
 
 export function serveFilePath(res: Response, filePath: string, options: ServeFileOptions = {}): void {
@@ -45,15 +47,25 @@ export function serveFilePath(res: Response, filePath: string, options: ServeFil
   if (options.lastModified) headers["Last-Modified"] = options.lastModified.toUTCString();
   if (options.filename) headers["Content-Disposition"] = contentDisposition(options.filename);
 
-  res.sendFile(filePath, { headers, dotfiles: "allow" }, (error) => {
+  res.sendFile(
+    filePath,
+    {
+      headers,
+      dotfiles: "allow",
+      etag: options.etag ?? true,
+      lastModified: false,
+      cacheControl: options.cacheControl ?? true,
+    },
+    (error) => {
     if (!error) return;
     if (res.headersSent) {
       res.destroy();
       return;
     }
-    const status = (error as { statusCode?: number }).statusCode ?? 500;
-    res.status(status).type("text/plain; charset=utf-8").send(messageOf(error));
-  });
+      const status = (error as { statusCode?: number }).statusCode ?? 500;
+      res.status(status).type("text/plain; charset=utf-8").send(messageOf(error));
+    },
+  );
 }
 
 export async function readRequestBody(req: Request, maxBytes: number): Promise<Buffer> {

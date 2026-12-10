@@ -83,3 +83,24 @@ export const packageProperties = sqliteTable(
   },
   (table) => [index("package_properties_scope_ref_name").on(table.scope, table.refId, table.name)],
 );
+
+export const proxyCache = sqliteTable(
+  "proxy_cache",
+  {
+    key: text("key").primaryKey(),
+    url: text("url").notNull(),
+    status: integer("status").notNull(),
+    contentType: text("content_type"),
+    headersJson: text("headers_json").notNull().default("{}"),
+    blobId: integer("blob_id")
+      .notNull()
+      .references(() => packageBlobs.id),
+    size: integer("size").notNull(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [
+    index("proxy_cache_expires").on(table.expiresAt),
+    index("proxy_cache_blob").on(table.blobId),
+  ],
+);

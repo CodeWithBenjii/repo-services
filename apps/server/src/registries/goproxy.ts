@@ -6,10 +6,15 @@ import { Router, type Response } from "express";
 
 import { readAccess, writeAccess, type RegistryContext } from "../auth";
 import { serveBlob } from "../registry-helpers";
+import { sendProxyBuffer, sendProxyFile } from "../upstream";
 
 const GO_MOD_PROPERTY = "go.mod";
 const GO_VERSION_PATTERN = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const MAX_GO_MOD_SIZE = 16 * 1024 * 1024;
+
+function goUpstream(ctx: RegistryContext) {
+  return ctx.config.proxy.enabled ? ctx.config.proxy.goproxy : undefined;
+}
 
 function error(res: Response, status: number, message: string): void {
   sendText(res, status, message);
@@ -121,10 +126,22 @@ export function createGoProxyRouter(ctx: RegistryContext): Router {
         .map((segment) => decodeURIComponent(segment))
         .join("/");
 
+      const upstream = goUpstream(ctx);
+      const upstreamUrl = upstream ? `${upstream.url}${raw}` : "";
+
       if (path.endsWith("/@v/list")) {
         const name = path.slice(0, -"/@v/list".length);
         const versions = ctx.store.getVersionsByName(ctx.config.owner, "go", name);
-        if (versions.length === 0) return error(res, 404, "package not found");
+        if (versions.length === 0) {
+          if (upstream) {
+            await sendProxyBuffer(ctx, res, upstreamUrl, {
+              cacheKey: `go:${upstreamUrl}`,
+              contentType: "text/plain; charset=utf-8",
+            });
+            return;
+          }
+          return error(res, 404, "package not found");
+        }
 
         const sorted = [...versions].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
         sendText(res, 200, `${sorted.map((version) => version.version).join("\n")}\n`);
@@ -133,12 +150,18 @@ export function createGoProxyRouter(ctx: RegistryContext): Router {
 
       if (path.endsWith("/@latest")) {
         const name = path.slice(0, -"/@latest".length);
-        const version = resolveVersion(ctx, name, "latest");
-        sendJson(res, 200, {
-          Version: version.version,
-          Time: version.createdAt.toISOString(),
-        });
-        return;
+        try {
+          const version = resolveVersion(ctx, name, "latest");
+          sendJson(res, 200, {
+            Version: version.version,
+            Time: version.createdAt.toISOString(),
+          });
+          return;
+        } catch (err) {
+          if (!upstream) throw err;
+          await sendProxyBuffer(ctx, res, upstreamUrl, { cacheKey: `go:${upstreamUrl}` });
+          return;
+        }
       }
 
       const match = path.match(/^(.*)\/@v\/(.+)\.(zip|info|mod)$/);
@@ -148,7 +171,23 @@ export function createGoProxyRouter(ctx: RegistryContext): Router {
       }
 
       const [, name, requested, extension] = match;
-      const version = resolveVersion(ctx, name, requested);
+
+      let version;
+      try {
+        version = resolveVersion(ctx, name, requested);
+      } catch (err) {
+        if (!upstream) throw err;
+        if (extension === "zip") {
+          await sendProxyFile(ctx, res, upstreamUrl, {
+            cacheKey: `go:${upstreamUrl}`,
+            contentType: "application/zip",
+            filename: `${requested}.zip`,
+          });
+        } else {
+          await sendProxyBuffer(ctx, res, upstreamUrl, { cacheKey: `go:${upstreamUrl}` });
+        }
+        return;
+      }
 
       if (extension === "info") {
         sendJson(res, 200, {

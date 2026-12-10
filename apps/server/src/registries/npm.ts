@@ -22,6 +22,7 @@ import { Router, type Request, type Response } from "express";
 
 import type { RegistryContext } from "../auth";
 import { parseMetadata, serveBlob } from "../registry-helpers";
+import { proxyBuffer, readCacheBody, sendProxyBuffer, sendProxyFile } from "../upstream";
 
 const TAG_PROPERTY = "npm.tag";
 const NAME_PATTERN = /^(@[a-z0-9-][a-z0-9-._]*\/)?[a-z0-9-][a-z0-9-._]*$/;
@@ -224,6 +225,68 @@ function parseNameSegments(segments: string[]): { name: string; rest: string[] }
 
 function registryUrl(ctx: RegistryContext, baseUrl: string): string {
   return `${baseUrl}/api/packages/${encodeURIComponent(ctx.config.owner)}/npm`;
+}
+
+function npmUpstream(ctx: RegistryContext): { url: string; token?: string } | undefined {
+  return ctx.config.proxy.enabled ? ctx.config.proxy.npm : undefined;
+}
+
+function npmHeaders(ctx: RegistryContext): Record<string, string> {
+  const upstream = npmUpstream(ctx);
+  return upstream?.token ? { authorization: `Bearer ${upstream.token}` } : {};
+}
+
+function rewriteNpmDocument(
+  document: unknown,
+  registry: string,
+  packageName: string,
+): void {
+  if (!document || typeof document !== "object") return;
+
+  const tarballBase = `${registry}/${encodeURIComponent(packageName)}/-`;
+  const rewrite = (version: Record<string, unknown>): void => {
+    const dist = version.dist as Record<string, unknown> | undefined;
+    if (!dist || typeof dist.tarball !== "string") return;
+    const filename = dist.tarball.split("/").pop() ?? "";
+    dist.tarball = `${tarballBase}/${encodeURIComponent(filename)}`;
+  };
+
+  const record = document as Record<string, unknown>;
+  if (record.versions && typeof record.versions === "object") {
+    for (const version of Object.values(record.versions as Record<string, unknown>)) {
+      if (version && typeof version === "object") rewrite(version as Record<string, unknown>);
+    }
+  }
+  if (record.dist) rewrite(record);
+}
+
+async function proxyNpmDocument(
+  ctx: RegistryContext,
+  req: Request,
+  res: Response,
+  packageName: string,
+  suffix: string,
+): Promise<void> {
+  const upstream = npmUpstream(ctx);
+  if (!upstream) throw notFound("package not found");
+
+  const baseUrl = guessBaseUrl(req, ctx.config.baseUrl);
+  const registry = registryUrl(ctx, baseUrl);
+  const url = `${upstream.url}/${encodeURIComponent(packageName)}${suffix}`;
+
+  await sendProxyBuffer(ctx, res, url, {
+    cacheKey: `npm:${url}`,
+    headers: npmHeaders(ctx),
+    transform: (body) => {
+      try {
+        const parsed = JSON.parse(body.toString("utf8")) as unknown;
+        rewriteNpmDocument(parsed, registry, packageName);
+        return Buffer.from(JSON.stringify(parsed));
+      } catch {
+        return body;
+      }
+    },
+  });
 }
 
 function tarballPath(name: string, filename: string, metadata: NpmMetadata): string {
@@ -469,7 +532,7 @@ export function createNpmRouter(ctx: RegistryContext): Router {
         return;
       }
       if (segments[0] === "-" && segments[1] === "v1" && segments[2] === "search") {
-        handleSearch(req, res, ctx, baseUrl);
+        await handleSearch(ctx, req, res, baseUrl);
         return;
       }
 
@@ -477,7 +540,20 @@ export function createNpmRouter(ctx: RegistryContext): Router {
         const parsed = packageNameFromSegments(segments.slice(2));
         if (parsed.rest[0] !== "dist-tags") throw notFound("not found");
         const pkg = ctx.store.getPackage(ctx.config.owner, "npm", parsed.name);
-        if (!pkg) throw notFound("package not found");
+        if (!pkg) {
+          if (method === "GET" && parsed.rest.length === 1) {
+            const upstream = npmUpstream(ctx);
+            if (upstream) {
+              const url = `${upstream.url}/-/package/${encodeURIComponent(parsed.name)}/dist-tags`;
+              await sendProxyBuffer(ctx, res, url, {
+                cacheKey: `npm:${url}`,
+                headers: npmHeaders(ctx),
+              });
+              return;
+            }
+          }
+          throw notFound("package not found");
+        }
 
         if (method === "GET" && parsed.rest.length === 1) {
           const tags: Record<string, string> = {};
@@ -622,7 +698,10 @@ export function createNpmRouter(ctx: RegistryContext): Router {
 
       if (method === "GET" && rest.length === 0) {
         const pkg = ctx.store.getPackage(ctx.config.owner, "npm", name);
-        if (!pkg) throw notFound("package not found");
+        if (!pkg) {
+          await proxyNpmDocument(ctx, req, res, name, "");
+          return;
+        }
         const descriptors = describeVersions(ctx, ctx.store.getVersions(pkg.id));
         if (descriptors.length === 0) throw notFound("package not found");
         serveMetadata(res, buildPackument(ctx, baseUrl, pkg.name, descriptors));
@@ -632,7 +711,10 @@ export function createNpmRouter(ctx: RegistryContext): Router {
       if (method === "GET" && rest.length === 1 && rest[0] !== "-") {
         const requested = rest[0];
         const pkg = ctx.store.getPackage(ctx.config.owner, "npm", name);
-        if (!pkg) throw notFound("package not found");
+        if (!pkg) {
+          await proxyNpmDocument(ctx, req, res, name, `/${encodeURIComponent(requested)}`);
+          return;
+        }
 
         let version: VersionRow | undefined;
         if (isValidSemver(requested)) {
@@ -642,15 +724,19 @@ export function createNpmRouter(ctx: RegistryContext): Router {
         }
 
         if (!version) {
-          if (requested !== "latest") throw notFound(`version not found: ${requested}`);
-          const descriptors = describeVersions(ctx, ctx.store.getVersions(pkg.id));
-          if (descriptors.length === 0) throw notFound("package not found");
-          const packument = buildPackument(ctx, baseUrl, pkg.name, descriptors) as {
-            "dist-tags": Record<string, string>;
-            versions: Record<string, unknown>;
-          };
-          const latestVersion = packument["dist-tags"].latest;
-          sendJson(res, 200, packument.versions[latestVersion]);
+          if (requested === "latest") {
+            const descriptors = describeVersions(ctx, ctx.store.getVersions(pkg.id));
+            if (descriptors.length > 0) {
+              const packument = buildPackument(ctx, baseUrl, pkg.name, descriptors) as {
+                "dist-tags": Record<string, string>;
+                versions: Record<string, unknown>;
+              };
+              const latestVersion = packument["dist-tags"].latest;
+              sendJson(res, 200, packument.versions[latestVersion]);
+              return;
+            }
+          }
+          await proxyNpmDocument(ctx, req, res, name, `/${encodeURIComponent(requested)}`);
           return;
         }
 
@@ -667,7 +753,19 @@ export function createNpmRouter(ctx: RegistryContext): Router {
       if (method === "GET" && rest[0] === "-" && (rest.length === 2 || rest.length === 3)) {
         const filename = rest[rest.length - 1];
         const descriptor = findDescriptorByFilename(ctx, filename);
-        if (!descriptor) throw notFound("package file not found");
+        if (!descriptor) {
+          const upstream = npmUpstream(ctx);
+          if (upstream) {
+            const url = `${upstream.url}/${encodeURIComponent(name)}/-/${encodeURIComponent(filename)}`;
+            await sendProxyFile(ctx, res, url, {
+              cacheKey: `npm:${url}`,
+              headers: npmHeaders(ctx),
+              filename,
+            });
+            return;
+          }
+          throw notFound("package file not found");
+        }
         serveBlob(res, ctx, descriptor.blob, {
           filename: descriptor.fileName,
           lastModified: descriptor.version.createdAt,
@@ -712,18 +810,19 @@ function validateTag(tag: string): void {
   if (!tag || isValidSemver(tag)) throw badRequest("The tag name is invalid");
 }
 
-function handleSearch(
+async function handleSearch(
+  ctx: RegistryContext,
   req: Request,
   res: Response,
-  ctx: RegistryContext,
   baseUrl: string,
-): void {
+): Promise<void> {
   const text = typeof req.query.text === "string" ? req.query.text.trim() : "";
   const from = Number.parseInt(String(req.query.from ?? "0"), 10) || 0;
   const size = Number.parseInt(String(req.query.size ?? "20"), 10) || 20;
 
   const packages = ctx.store.listPackages(ctx.config.owner, "npm", text || undefined);
-  const objects: unknown[] = [];
+  const objects: Record<string, any>[] = [];
+  const localNames = new Set<string>();
 
   for (const pkg of packages) {
     const versions = ctx.store.getVersions(pkg.id);
@@ -732,6 +831,7 @@ function handleSearch(
     if (!latest) continue;
     const metadata = parseMetadata<NpmMetadata>(latest.metadataJson) ?? {};
     const { scope, name: unscopedName } = splitScopedName(pkg.name);
+    localNames.add(pkg.name);
 
     objects.push({
       package: {
@@ -750,6 +850,57 @@ function handleSearch(
         },
       },
     });
+  }
+
+  const upstream = npmUpstream(ctx);
+  if (upstream) {
+    const params = new URLSearchParams({ text, from: "0", size: String(Math.max(size, 20)) });
+    const url = `${upstream.url}/-/v1/search?${params.toString()}`;
+    try {
+      const entry = await proxyBuffer(ctx, url, {
+        cacheKey: `npm:${url}`,
+        headers: npmHeaders(ctx),
+        transform: (body) => {
+          try {
+            const parsed = JSON.parse(body.toString("utf8")) as {
+              objects?: Record<string, any>[];
+            };
+            for (const object of parsed.objects ?? []) {
+              if (object?.package?.links) {
+                object.package.links.npm = registryUrl(ctx, baseUrl);
+              }
+            }
+            return Buffer.from(JSON.stringify(parsed));
+          } catch {
+            return body;
+          }
+        },
+      });
+
+      const body = await readCacheBody(ctx, entry);
+      const parsed = JSON.parse(body.toString("utf8")) as {
+        objects?: Record<string, any>[];
+        total?: number;
+      };
+
+      for (const object of parsed.objects ?? []) {
+        const item = object.package;
+        if (!item) continue;
+        const fullName =
+          item.scope && item.scope !== "unscoped" ? `${item.scope}/${item.name}` : item.name;
+        if (localNames.has(fullName)) continue;
+        objects.push(object);
+        localNames.add(fullName);
+      }
+
+      sendJson(res, 200, {
+        objects: objects.slice(from, from + size),
+        total: objects.length + Number(parsed.total ?? 0) - (parsed.objects?.length ?? 0),
+      });
+      return;
+    } catch {
+      // fall back to locally cached packages when the upstream is unavailable
+    }
   }
 
   sendJson(res, 200, { objects: objects.slice(from, from + size), total: objects.length });

@@ -1,5 +1,6 @@
 import { loadConfig } from "@repo-services/core";
 import { createDb, PackageStore, runMigrations } from "@repo-services/db";
+import { ProxyCache } from "@repo-services/proxy";
 import { ContentStore } from "@repo-services/storage";
 
 import { createApp } from "./app";
@@ -13,7 +14,14 @@ const content = new ContentStore(config.dataDir);
 await content.init();
 
 const store = new PackageStore(db, content);
-const app = createApp({ config, db, store, content });
+const proxy = new ProxyCache(db, store, {
+  metadataTtlMs: config.proxy.metadataTtlMs,
+  artifactTtlMs: config.proxy.artifactTtlMs,
+  maxEntryBytes: config.proxy.maxEntryBytes,
+  maxCacheBytes: config.proxy.maxCacheBytes,
+  tempDir: config.tempDir,
+});
+const app = createApp({ config, db, store, content, proxy });
 
 const server = app.listen(config.port, () => {
   console.log(`repo-services listening on http://localhost:${config.port}`);
@@ -22,7 +30,8 @@ const server = app.listen(config.port, () => {
 
 const cleanup = setInterval(() => {
   void content.cleanupUploads(24 * 60 * 60 * 1000).catch((error) => console.error(error));
-}, 60 * 60 * 1000);
+  void proxy.purgeExpired().catch((error) => console.error(error));
+}, 10 * 60 * 1000);
 cleanup.unref();
 
 const shutdown = () => {

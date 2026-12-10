@@ -1,5 +1,41 @@
 import { resolve } from "node:path";
 
+export interface NpmUpstream {
+  url: string;
+  token?: string;
+}
+
+export interface CargoUpstream {
+  indexUrl: string;
+  downloadUrl: string;
+  apiUrl: string;
+}
+
+export interface ContainerUpstream {
+  url: string;
+  tokenUrl: string;
+  service: string;
+  username?: string;
+  password?: string;
+  namespace: string;
+}
+
+export interface ProxySettings {
+  enabled: boolean;
+  timeoutMs: number;
+  metadataTtlMs: number;
+  artifactTtlMs: number;
+  maxEntryBytes: number;
+  maxCacheBytes: number;
+  npm?: NpmUpstream;
+  cargo?: CargoUpstream;
+  goproxy?: { url: string };
+  rubygems?: { url: string };
+  helm?: { url: string };
+  swift?: { url: string };
+  container?: ContainerUpstream;
+}
+
 export interface AppConfig {
   port: number;
   owner: string;
@@ -12,7 +48,10 @@ export interface AppConfig {
   tempDir: string;
   baseUrl?: string;
   maxUploadBytes: number;
+  proxy: ProxySettings;
 }
+
+const GIB = 1024 * 1024 * 1024;
 
 function parseBoolean(value: string | undefined, fallback: boolean): boolean {
   if (value === undefined || value === "") return fallback;
@@ -26,12 +65,48 @@ function parsePositiveInt(value: string | undefined, fallback: number, name: str
   return parsed;
 }
 
+function upstreamUrl(value: string | undefined, fallback: string): string | undefined {
+  const raw = value === undefined ? fallback : value.trim();
+  return raw === "" ? undefined : raw.replace(/\/+$/, "");
+}
+
 export function loadConfig(env: Record<string, string | undefined> = process.env): AppConfig {
   const apiKey = env.API_KEY?.trim();
   if (!apiKey) throw new Error("API_KEY must be set");
 
   const owner = env.OWNER_NAME?.trim() || "admin";
   const dataDir = resolve(env.DATA_DIR?.trim() || "./data");
+
+  const proxyEnabled = parseBoolean(env.PROXY_ENABLED, true);
+  const proxy = {
+    enabled: proxyEnabled,
+    timeoutMs: parsePositiveInt(env.PROXY_TIMEOUT_MS, 30_000, "PROXY_TIMEOUT_MS"),
+    metadataTtlMs:
+      parsePositiveInt(env.PROXY_METADATA_TTL_SECONDS, 600, "PROXY_METADATA_TTL_SECONDS") * 1000,
+    artifactTtlMs:
+      parsePositiveInt(env.PROXY_ARTIFACT_TTL_SECONDS, 604_800, "PROXY_ARTIFACT_TTL_SECONDS") * 1000,
+    maxEntryBytes: parsePositiveInt(
+      env.PROXY_MAX_ENTRY_BYTES,
+      1 * GIB,
+      "PROXY_MAX_ENTRY_BYTES",
+    ),
+    maxCacheBytes: parsePositiveInt(
+      env.PROXY_MAX_CACHE_BYTES,
+      5 * GIB,
+      "PROXY_MAX_CACHE_BYTES",
+    ),
+  };
+
+  const npmUrl = upstreamUrl(env.UPSTREAM_NPM, "https://registry.npmjs.org");
+  const cargoIndex = upstreamUrl(env.UPSTREAM_CARGO_INDEX, "https://index.crates.io");
+  const cargoDownload = upstreamUrl(env.UPSTREAM_CARGO_DL, "https://static.crates.io/crates");
+  const cargoApi = upstreamUrl(env.UPSTREAM_CARGO_API, "https://crates.io");
+  const goproxyUrl = upstreamUrl(env.UPSTREAM_GO, "https://proxy.golang.org");
+  const rubygemsUrl = upstreamUrl(env.UPSTREAM_RUBYGEMS, "https://rubygems.org");
+  const helmUrl = upstreamUrl(env.UPSTREAM_HELM, "");
+  const swiftUrl = upstreamUrl(env.UPSTREAM_SWIFT, "");
+  const containerUrl = upstreamUrl(env.UPSTREAM_CONTAINER, "https://registry-1.docker.io");
+  const containerTokenUrl = upstreamUrl(env.UPSTREAM_CONTAINER_TOKEN_URL, "https://auth.docker.io/token");
 
   return {
     port: parsePositiveInt(env.PORT, 3000, "PORT"),
@@ -44,6 +119,29 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     uploadsDir: resolve(dataDir, "uploads"),
     tempDir: resolve(dataDir, "tmp"),
     baseUrl: env.BASE_URL?.trim() || undefined,
-    maxUploadBytes: parsePositiveInt(env.MAX_UPLOAD_BYTES, 256 * 1024 * 1024, "MAX_UPLOAD_BYTES"),
+    maxUploadBytes: parsePositiveInt(env.MAX_UPLOAD_BYTES, 1 * GIB, "MAX_UPLOAD_BYTES"),
+    proxy: {
+      ...proxy,
+      npm: npmUrl ? { url: npmUrl, token: env.UPSTREAM_NPM_TOKEN?.trim() || undefined } : undefined,
+      cargo:
+        cargoIndex && cargoDownload && cargoApi
+          ? { indexUrl: cargoIndex, downloadUrl: cargoDownload, apiUrl: cargoApi }
+          : undefined,
+      goproxy: goproxyUrl ? { url: goproxyUrl } : undefined,
+      rubygems: rubygemsUrl ? { url: rubygemsUrl } : undefined,
+      helm: helmUrl ? { url: helmUrl } : undefined,
+      swift: swiftUrl ? { url: swiftUrl } : undefined,
+      container:
+        containerUrl && containerTokenUrl
+          ? {
+              url: containerUrl,
+              tokenUrl: containerTokenUrl,
+              service: env.UPSTREAM_CONTAINER_SERVICE?.trim() || "registry.docker.io",
+              username: env.UPSTREAM_CONTAINER_USERNAME?.trim() || undefined,
+              password: env.UPSTREAM_CONTAINER_PASSWORD || undefined,
+              namespace: env.UPSTREAM_CONTAINER_NAMESPACE?.trim() || "library",
+            }
+          : undefined,
+    },
   };
 }

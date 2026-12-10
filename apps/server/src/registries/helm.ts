@@ -13,6 +13,7 @@ import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 
 import { readAccess, writeAccess, type RegistryContext } from "../auth";
 import { param, parseMetadata, serveBlob } from "../registry-helpers";
+import { proxyBuffer, readCacheBody, sendProxyFile } from "../upstream";
 
 export interface ChartMetadata {
   apiVersion: string;
@@ -64,6 +65,10 @@ function parseProvenance(content: string): ChartMetadata {
   return parseChartFile(plaintext);
 }
 
+function helmUpstream(ctx: RegistryContext) {
+  return ctx.config.proxy.enabled ? ctx.config.proxy.helm : undefined;
+}
+
 function chartFilename(metadata: ChartMetadata): string {
   return `${metadata.name}-${metadata.version}.tgz`.toLowerCase();
 }
@@ -83,7 +88,37 @@ export function createHelmRouter(ctx: RegistryContext): Router {
     asyncHandler(async (req, res) => {
       const baseUrl = guessBaseUrl(req, ctx.config.baseUrl);
       const registryUrl = `${baseUrl}/api/packages/${encodeURIComponent(ctx.config.owner)}/helm`;
-      const entries: Record<string, unknown[]> = {};
+      const entries: Record<string, Record<string, any>[]> = {};
+
+      const upstream = helmUpstream(ctx);
+      if (upstream) {
+        try {
+          const url = `${upstream.url}/index.yaml`;
+          const entry = await proxyBuffer(ctx, url, {
+            cacheKey: `helm:index:${url}`,
+            contentType: "text/yaml; charset=utf-8",
+          });
+          const parsed = parseYaml((await readCacheBody(ctx, entry)).toString("utf8")) as {
+            entries?: Record<string, Record<string, any>[]>;
+          };
+
+          for (const [name, charts] of Object.entries(parsed.entries ?? {})) {
+            for (const chart of charts ?? []) {
+              const upstreamUrl = Array.isArray(chart.urls) ? chart.urls[0] : undefined;
+              const filename =
+                typeof upstreamUrl === "string"
+                  ? upstreamUrl.split("/").pop() ?? `${name}-${chart.version}.tgz`
+                  : `${name}-${chart.version}.tgz`;
+              (entries[name] ??= []).push({
+                ...chart,
+                urls: [`${registryUrl}/${encodeURIComponent(filename)}`],
+              });
+            }
+          }
+        } catch {
+          // serve local charts when the upstream index is unavailable
+        }
+      }
 
       for (const pkg of ctx.store.listPackages(ctx.config.owner, "helm")) {
         for (const version of ctx.store.getVersions(pkg.id)) {
@@ -94,7 +129,10 @@ export function createHelmRouter(ctx: RegistryContext): Router {
             created: version.createdAt.toISOString(),
             urls: [`${registryUrl}/${encodeURIComponent(chartFilename(metadata))}`],
           };
-          (entries[metadata.name] ??= []).push(record);
+          const list = (entries[metadata.name] ??= []);
+          const index = list.findIndex((chart) => chart.version === metadata.version);
+          if (index >= 0) list[index] = record as Record<string, any>;
+          else list.push(record as Record<string, any>);
         }
       }
 
@@ -120,11 +158,43 @@ export function createHelmRouter(ctx: RegistryContext): Router {
     asyncHandler(async (req, res) => {
       const filename = param(req, "filename");
       const versions = ctx.store.findVersionsByFileName(ctx.config.owner, "helm", filename);
-      if (versions.length !== 1) throw notFound("package file not found");
+      const file =
+        versions.length === 1
+          ? ctx.store
+              .getFiles(versions[0].id)
+              .find((entry) => entry.file.lowerName === filename.toLowerCase())
+          : undefined;
 
-      const files = ctx.store.getFiles(versions[0].id);
-      const file = files.find((entry) => entry.file.lowerName === filename.toLowerCase());
-      if (!file) throw notFound("package file not found");
+      if (!file) {
+        const upstream = helmUpstream(ctx);
+        if (upstream) {
+          const indexUrl = `${upstream.url}/index.yaml`;
+          try {
+            const entry = await proxyBuffer(ctx, indexUrl, {
+              cacheKey: `helm:index:${indexUrl}`,
+            });
+            const parsed = parseYaml((await readCacheBody(ctx, entry)).toString("utf8")) as {
+              entries?: Record<string, { urls?: string[] }[]>;
+            };
+
+            for (const charts of Object.values(parsed.entries ?? {})) {
+              for (const chart of charts ?? []) {
+                const url = chart.urls?.[0];
+                if (typeof url !== "string") continue;
+                if ((url.split("/").pop() ?? "") !== filename) continue;
+                await sendProxyFile(ctx, res, url, {
+                  cacheKey: `helm:chart:${url}`,
+                  filename,
+                });
+                return;
+              }
+            }
+          } catch {
+            // fall through to 404
+          }
+        }
+        throw notFound("package file not found");
+      }
 
       serveBlob(res, ctx, file.blob, {
         filename: file.file.name,

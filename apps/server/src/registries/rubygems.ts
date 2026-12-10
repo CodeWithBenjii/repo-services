@@ -19,9 +19,20 @@ import { parse as parseYaml } from "yaml";
 import { readAccess, writeAccess, type RegistryContext } from "../auth";
 import { marshal, RubyUserDef, RubyUserMarshal, type MarshalValue } from "../marshal";
 import { param, parseMetadata, serveBlob } from "../registry-helpers";
+import { sendProxyBuffer, sendProxyFile } from "../upstream";
 
 const NAME_PATTERN = /^[\w.-]+$/;
 const VERSION_PATTERN = /^[0-9]+(?:\.[0-9a-zA-Z]+)*(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+
+function rubygemsUpstream(ctx: RegistryContext) {
+  return ctx.config.proxy.enabled ? ctx.config.proxy.rubygems : undefined;
+}
+
+function hasLocalGems(ctx: RegistryContext): boolean {
+  return ctx.store
+    .listPackages(ctx.config.owner, "rubygems")
+    .some((pkg) => ctx.store.getVersions(pkg.id).length > 0);
+}
 
 interface VersionRequirement {
   restriction: string;
@@ -207,8 +218,20 @@ export function createRubyGemsRouter(ctx: RegistryContext): Router {
   const write = writeAccess();
 
   const serveSpecs = (kind: "all" | "latest" | "prerelease") =>
-    asyncHandler(async (_req, res) => {
-      if (kind === "prerelease") {
+    asyncHandler(async (req, res) => {
+      const upstream = rubygemsUpstream(ctx);
+      const upstreamUrl = upstream
+        ? `${upstream.url}${new URL(req.url, "http://localhost").pathname}`
+        : "";
+
+      if (kind === "prerelease" && (!upstream || !hasLocalGems(ctx))) {
+        if (upstream) {
+          await sendProxyBuffer(ctx, res, upstreamUrl, {
+            cacheKey: `rubygems:${upstreamUrl}`,
+            contentType: "application/octet-stream",
+          });
+          return;
+        }
         const payload = gzipSync(marshal([]));
         res.status(200).type("application/octet-stream").send(payload);
         return;
@@ -232,6 +255,14 @@ export function createRubyGemsRouter(ctx: RegistryContext): Router {
           const metadata = parseMetadata<RubyMetadata>(version.metadataJson) ?? {};
           versions.push({ name: pkg.name, version: version.version, metadata });
         }
+      }
+
+      if (versions.length === 0 && upstream) {
+        await sendProxyBuffer(ctx, res, upstreamUrl, {
+          cacheKey: `rubygems:${upstreamUrl}`,
+          contentType: "application/octet-stream",
+        });
+        return;
       }
 
       const specs: MarshalValue = versions.map((item) => [
@@ -261,7 +292,18 @@ export function createRubyGemsRouter(ctx: RegistryContext): Router {
 
       const gemName = `${filename.slice(0, -".gemspec.rz".length)}.gem`;
       const versions = ctx.store.findVersionsByFileName(ctx.config.owner, "rubygems", gemName);
-      if (versions.length !== 1) throw notFound("package not found");
+      if (versions.length !== 1) {
+        const upstream = rubygemsUpstream(ctx);
+        if (upstream) {
+          const url = `${upstream.url}${new URL(req.url, "http://localhost").pathname}`;
+          await sendProxyBuffer(ctx, res, url, {
+            cacheKey: `rubygems:${url}`,
+            contentType: "application/octet-stream",
+          });
+          return;
+        }
+        throw notFound("package not found");
+      }
       const version = versions[0];
 
       const files = ctx.store.getFiles(version.id);
@@ -302,12 +344,25 @@ export function createRubyGemsRouter(ctx: RegistryContext): Router {
     asyncHandler(async (req, res) => {
       const filename = param(req, "filename");
       const versions = ctx.store.findVersionsByFileName(ctx.config.owner, "rubygems", filename);
-      if (versions.length !== 1) throw notFound("package not found");
+      const file =
+        versions.length === 1
+          ? ctx.store.getFiles(versions[0].id).find(
+              (entry) => entry.file.lowerName === filename.toLowerCase(),
+            )
+          : undefined;
 
-      const file = ctx.store.getFiles(versions[0].id).find(
-        (entry) => entry.file.lowerName === filename.toLowerCase(),
-      );
-      if (!file) throw notFound("package file not found");
+      if (!file) {
+        const upstream = rubygemsUpstream(ctx);
+        if (upstream) {
+          const url = `${upstream.url}/gems/${encodeURIComponent(filename)}`;
+          await sendProxyFile(ctx, res, url, {
+            cacheKey: `rubygems:${url}`,
+            filename,
+          });
+          return;
+        }
+        throw notFound(versions.length === 1 ? "package file not found" : "package not found");
+      }
 
       serveBlob(res, ctx, file.blob, {
         filename: file.file.name,
@@ -357,7 +412,20 @@ export function createRubyGemsRouter(ctx: RegistryContext): Router {
     "/info/:packagename",
     read,
     asyncHandler(async (req, res) => {
-      sendText(res, 200, packageInfo(param(req, "packagename")));
+      const packageName = param(req, "packagename");
+      const versions = ctx.store.getVersionsByName(ctx.config.owner, "rubygems", packageName);
+      if (versions.length === 0) {
+        const upstream = rubygemsUpstream(ctx);
+        if (upstream) {
+          const url = `${upstream.url}/info/${encodeURIComponent(packageName)}`;
+          await sendProxyBuffer(ctx, res, url, {
+            cacheKey: `rubygems:${url}`,
+            contentType: "text/plain; charset=utf-8",
+          });
+          return;
+        }
+      }
+      sendText(res, 200, packageInfo(packageName));
     }),
   );
 
@@ -365,6 +433,18 @@ export function createRubyGemsRouter(ctx: RegistryContext): Router {
     "/versions",
     read,
     asyncHandler(async (_req, res) => {
+      if (!hasLocalGems(ctx)) {
+        const upstream = rubygemsUpstream(ctx);
+        if (upstream) {
+          const url = `${upstream.url}/versions`;
+          await sendProxyBuffer(ctx, res, url, {
+            cacheKey: `rubygems:${url}`,
+            contentType: "text/plain; charset=utf-8",
+          });
+          return;
+        }
+      }
+
       let output = "---\n";
       for (const pkg of ctx.store.listPackages(ctx.config.owner, "rubygems")) {
         const versions = ctx.store.getVersions(pkg.id);
