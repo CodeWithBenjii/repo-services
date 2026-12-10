@@ -185,7 +185,7 @@ function inspectTarball(data: Buffer): { hasShrinkwrap: boolean; hasInstallScrip
 }
 
 function verifyIntegrity(integrity: string | undefined, data: Buffer): void {
-  if (!integrity) return;
+  if (!integrity) throw badRequest("failed to validate integrity");
   const separator = integrity.indexOf("-");
   if (separator <= 0) throw badRequest("failed to validate integrity");
   const algorithm = integrity.slice(0, separator);
@@ -525,7 +525,13 @@ export function createNpmRouter(ctx: RegistryContext): Router {
       const { name, rest } = packageNameFromSegments(segments);
 
       if (method === "PUT" && rest.length === 0) {
-        const body = JSON.parse(await readRequestBodyAsString(req, MAX_PUBLISH_BYTES)) as PublishBody;
+        let body: PublishBody;
+        try {
+          body = JSON.parse(await readRequestBodyAsString(req, MAX_PUBLISH_BYTES)) as PublishBody;
+        } catch (error) {
+          if (error instanceof SyntaxError) throw badRequest("package is invalid");
+          throw error;
+        }
 
         const attachments = body._attachments ?? {};
         if (Object.keys(attachments).length === 0) {
