@@ -55,7 +55,6 @@ environment values take precedence over `env.json`.
 | `S3_BUCKET` | – | Required when `STORAGE_DRIVER=s3` |
 | `S3_REGION` | `us-east-1` | S3 region |
 | `S3_ENDPOINT` | AWS default | Custom endpoint for MinIO, R2, etc. |
-| `S3_PREFIX` | – | Optional key prefix under the bucket |
 | `S3_FORCE_PATH_STYLE` | `false` | Set `true` for MinIO and most self-hosted S3 |
 | `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | SDK default chain | Optional explicit credentials |
 | `S3_SESSION_TOKEN` | – | Optional temporary credential token |
@@ -128,6 +127,12 @@ Set an individual upstream URL to an empty string to disable proxy lookups for
 that registry while keeping the others enabled. Cached metadata is revalidated
 after its TTL, cached artifacts are evicted oldest-first when the cache budget
 is exceeded, and expired entries are purged periodically.
+
+## Documentation
+
+- [Registry API review](docs/registry-api-review.md) — protocol specifications, route inventory, and compatibility gaps.
+- [Control-plane design](docs/control-plane-design.md) — management, metrics, logging, analytics, and MCP design.
+- [Control-plane OpenAPI contract](openapi.json) — machine-readable management and observability API contract.
 
 ## Development
 
