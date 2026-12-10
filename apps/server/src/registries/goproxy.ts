@@ -114,7 +114,7 @@ export function createGoProxyRouter(ctx: RegistryContext): Router {
   router.use(
     read,
     asyncHandler(async (req, res) => {
-      if (req.method.toUpperCase() !== "GET") {
+      if (!["GET", "HEAD"].includes(req.method.toUpperCase())) {
         error(res, 405, "method not allowed");
         return;
       }
@@ -206,7 +206,7 @@ export function createGoProxyRouter(ctx: RegistryContext): Router {
 
       const files = ctx.store.getFiles(version.id);
       if (files.length !== 1) return error(res, 404, "package file not found");
-      serveBlob(res, ctx, files[0].blob, {
+      await serveBlob(res, ctx, files[0].blob, {
         contentType: "application/zip",
         filename: files[0].file.name,
         lastModified: files[0].file.createdAt,

@@ -10,7 +10,7 @@ const config = loadConfig();
 const db = createDb(config.databasePath);
 runMigrations(db);
 
-const content = new ContentStore(config.dataDir);
+const content = new ContentStore(config.dataDir, config.storage);
 await content.init();
 
 const store = new PackageStore(db, content);

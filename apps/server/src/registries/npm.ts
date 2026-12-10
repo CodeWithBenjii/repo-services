@@ -477,6 +477,10 @@ function serveMetadata(res: Response, body: unknown): void {
     return;
   }
   res.setHeader("ETag", etag);
+  if (res.req.method.toUpperCase() === "HEAD") {
+    res.status(200).type("application/json; charset=utf-8").end();
+    return;
+  }
   res.status(200).type("application/json; charset=utf-8").send(json);
 }
 
@@ -502,6 +506,7 @@ export function createNpmRouter(ctx: RegistryContext): Router {
   router.use(
     asyncHandler(async (req: Request, res: Response) => {
       const method = req.method.toUpperCase();
+      const isRead = method === "GET" || method === "HEAD";
       const mutating = method === "PUT" || method === "POST" || method === "DELETE" || method === "PATCH";
 
       if (mutating && !req.auth.authenticated) {
@@ -541,7 +546,7 @@ export function createNpmRouter(ctx: RegistryContext): Router {
         if (parsed.rest[0] !== "dist-tags") throw notFound("not found");
         const pkg = ctx.store.getPackage(ctx.config.owner, "npm", parsed.name);
         if (!pkg) {
-          if (method === "GET" && parsed.rest.length === 1) {
+          if (isRead && parsed.rest.length === 1) {
             const upstream = npmUpstream(ctx);
             if (upstream) {
               const url = `${upstream.url}/-/package/${encodeURIComponent(parsed.name)}/dist-tags`;
@@ -555,7 +560,7 @@ export function createNpmRouter(ctx: RegistryContext): Router {
           throw notFound("package not found");
         }
 
-        if (method === "GET" && parsed.rest.length === 1) {
+        if (isRead && parsed.rest.length === 1) {
           const tags: Record<string, string> = {};
           for (const version of ctx.store.getVersions(pkg.id)) {
             for (const property of ctx.store.getProperties("version", version.id, TAG_PROPERTY)) {
@@ -696,7 +701,7 @@ export function createNpmRouter(ctx: RegistryContext): Router {
         return;
       }
 
-      if (method === "GET" && rest.length === 0) {
+      if (isRead && rest.length === 0) {
         const pkg = ctx.store.getPackage(ctx.config.owner, "npm", name);
         if (!pkg) {
           await proxyNpmDocument(ctx, req, res, name, "");
@@ -708,7 +713,7 @@ export function createNpmRouter(ctx: RegistryContext): Router {
         return;
       }
 
-      if (method === "GET" && rest.length === 1 && rest[0] !== "-") {
+      if (isRead && rest.length === 1 && rest[0] !== "-") {
         const requested = rest[0];
         const pkg = ctx.store.getPackage(ctx.config.owner, "npm", name);
         if (!pkg) {
@@ -750,7 +755,7 @@ export function createNpmRouter(ctx: RegistryContext): Router {
         return;
       }
 
-      if (method === "GET" && rest[0] === "-" && (rest.length === 2 || rest.length === 3)) {
+      if (isRead && rest[0] === "-" && (rest.length === 2 || rest.length === 3)) {
         const filename = rest[rest.length - 1];
         const descriptor = findDescriptorByFilename(ctx, filename);
         if (!descriptor) {
@@ -766,7 +771,7 @@ export function createNpmRouter(ctx: RegistryContext): Router {
           }
           throw notFound("package file not found");
         }
-        serveBlob(res, ctx, descriptor.blob, {
+        await serveBlob(res, ctx, descriptor.blob, {
           filename: descriptor.fileName,
           lastModified: descriptor.version.createdAt,
         });

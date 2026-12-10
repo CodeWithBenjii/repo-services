@@ -247,6 +247,7 @@ export function createSwiftRouter(ctx: RegistryContext): Router {
   router.use(
     swiftHandler(async (req, res) => {
       const method = req.method.toUpperCase();
+      const isRead = method === "GET" || method === "HEAD";
       const rawPath = new URL(req.url, "http://localhost").pathname;
       const segments = rawPath
         .split("/")
@@ -263,7 +264,7 @@ export function createSwiftRouter(ctx: RegistryContext): Router {
         return;
       }
 
-      if (method === "GET" && segments.length === 1 && segments[0] === "identifiers") {
+      if (isRead && segments.length === 1 && segments[0] === "identifiers") {
         if (!checkAccept(req, res, ACCEPT_JSON)) return;
         const url = typeof req.query.url === "string" ? req.query.url.trim() : "";
         if (!url) throw badRequest("url is required");
@@ -357,7 +358,7 @@ export function createSwiftRouter(ctx: RegistryContext): Router {
         return;
       }
 
-      if (method === "GET" && rest.length === 0) {
+      if (isRead && rest.length === 0) {
         if (!checkAccept(req, res, ACCEPT_JSON)) return;
 
         const versions = ctx.store.getVersionsByName(ctx.config.owner, "swift", packageId);
@@ -385,7 +386,7 @@ export function createSwiftRouter(ctx: RegistryContext): Router {
                 }
               },
             });
-            serveCacheEntry(res, ctx, entry, { contentType: ACCEPT_JSON });
+            await serveCacheEntry(res, ctx, entry, { contentType: ACCEPT_JSON });
             return;
           }
           throw notFound("package not found");
@@ -408,7 +409,7 @@ export function createSwiftRouter(ctx: RegistryContext): Router {
         return;
       }
 
-      if (method === "GET" && rest.length === 1) {
+      if (isRead && rest.length === 1) {
         const requested = rest[0];
         if (requested.endsWith(".zip")) {
           if (!checkAccept(req, res, ACCEPT_ZIP)) return;
@@ -432,7 +433,7 @@ export function createSwiftRouter(ctx: RegistryContext): Router {
           }
 
           sendHeaders(res, { digest: files[0].blob.hashSha256 });
-          serveBlob(res, ctx, files[0].blob, {
+          await serveBlob(res, ctx, files[0].blob, {
             contentType: "application/zip",
             filename: files[0].file.name,
             lastModified: files[0].file.createdAt,
@@ -507,7 +508,7 @@ export function createSwiftRouter(ctx: RegistryContext): Router {
         return;
       }
 
-      if (method === "GET" && rest.length === 2 && rest[1] === "Package.swift") {
+      if (isRead && rest.length === 2 && rest[1] === "Package.swift") {
         if (!checkAccept(req, res, ACCEPT_SWIFT)) return;
 
         const versionValue = rest[0];
@@ -554,7 +555,7 @@ export function createSwiftRouter(ctx: RegistryContext): Router {
                 body: result.body,
                 kind: "metadata",
               });
-              serveCacheEntry(res, ctx, entry, {
+              await serveCacheEntry(res, ctx, entry, {
                 contentType: "text/x-swift",
                 filename: swiftVersion ? `Package@swift-${swiftVersion}.swift` : "Package.swift",
               });
@@ -592,5 +593,9 @@ function serveManifest(res: Response, content: string, filename: string, lastMod
   res.setHeader("Content-Type", "text/x-swift");
   res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
   res.setHeader("Last-Modified", lastModified.toUTCString());
+  if (res.req.method.toUpperCase() === "HEAD") {
+    res.status(200).end();
+    return;
+  }
   res.status(200).send(content);
 }

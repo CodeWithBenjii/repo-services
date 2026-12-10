@@ -20,6 +20,22 @@ export interface ContainerUpstream {
   namespace: string;
 }
 
+export interface S3StorageSettings {
+  bucket: string;
+  region: string;
+  endpoint?: string;
+  prefix: string;
+  forcePathStyle: boolean;
+  accessKeyId?: string;
+  secretAccessKey?: string;
+  sessionToken?: string;
+}
+
+export interface StorageSettings {
+  driver: "fs" | "s3";
+  s3?: S3StorageSettings;
+}
+
 export interface ProxySettings {
   enabled: boolean;
   timeoutMs: number;
@@ -48,6 +64,7 @@ export interface AppConfig {
   tempDir: string;
   baseUrl?: string;
   maxUploadBytes: number;
+  storage: StorageSettings;
   proxy: ProxySettings;
 }
 
@@ -76,6 +93,34 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 
   const owner = env.OWNER_NAME?.trim() || "admin";
   const dataDir = resolve(env.DATA_DIR?.trim() || "./data");
+
+  const storageDriver = (env.STORAGE_DRIVER?.trim().toLowerCase() || "fs") as "fs" | "s3";
+  if (storageDriver !== "fs" && storageDriver !== "s3") {
+    throw new Error("STORAGE_DRIVER must be 'fs' or 's3'");
+  }
+
+  const s3Bucket = env.S3_BUCKET?.trim();
+  if (storageDriver === "s3" && !s3Bucket) {
+    throw new Error("S3_BUCKET must be set when STORAGE_DRIVER=s3");
+  }
+
+  const s3Prefix = (env.S3_PREFIX?.trim() || "").replace(/^\/+|\/+$/g, "");
+  const storage: StorageSettings = {
+    driver: storageDriver,
+    s3:
+      storageDriver === "s3"
+        ? {
+            bucket: s3Bucket!,
+            region: env.S3_REGION?.trim() || "us-east-1",
+            endpoint: env.S3_ENDPOINT?.trim() || undefined,
+            prefix: s3Prefix ? `${s3Prefix}/` : "",
+            forcePathStyle: parseBoolean(env.S3_FORCE_PATH_STYLE, false),
+            accessKeyId: env.S3_ACCESS_KEY_ID?.trim() || undefined,
+            secretAccessKey: env.S3_SECRET_ACCESS_KEY || undefined,
+            sessionToken: env.S3_SESSION_TOKEN || undefined,
+          }
+        : undefined,
+  };
 
   const proxyEnabled = parseBoolean(env.PROXY_ENABLED, true);
   const proxy = {
@@ -120,6 +165,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     tempDir: resolve(dataDir, "tmp"),
     baseUrl: env.BASE_URL?.trim() || undefined,
     maxUploadBytes: parsePositiveInt(env.MAX_UPLOAD_BYTES, 1 * GIB, "MAX_UPLOAD_BYTES"),
+    storage,
     proxy: {
       ...proxy,
       npm: npmUrl ? { url: npmUrl, token: env.UPSTREAM_NPM_TOKEN?.trim() || undefined } : undefined,

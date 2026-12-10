@@ -1,5 +1,3 @@
-import { readFile } from "node:fs/promises";
-
 import { RegistryError, notFound } from "@repo-services/core";
 import {
   fetchUpstreamBuffer,
@@ -123,7 +121,7 @@ export async function sendProxyBuffer(
   url: string,
   options: BufferProxyOptions,
 ): Promise<void> {
-  serveCacheEntry(res, ctx, await proxyBuffer(ctx, url, options));
+  await serveCacheEntry(res, ctx, await proxyBuffer(ctx, url, options));
 }
 
 export async function sendProxyFile(
@@ -132,13 +130,13 @@ export async function sendProxyFile(
   url: string,
   options: FileProxyOptions,
 ): Promise<void> {
-  serveCacheEntry(res, ctx, await proxyFile(ctx, url, options), {
+  await serveCacheEntry(res, ctx, await proxyFile(ctx, url, options), {
     filename: options.filename,
   });
 }
 
 export async function readCacheBody(ctx: RegistryContext, entry: CacheEntry): Promise<Buffer> {
-  return readFile(ctx.content.blobPath(entry.blob.hashSha256));
+  return ctx.content.readBlob(entry.blob.hashSha256);
 }
 
 export function proxyTimeout(ctx: RegistryContext): number {

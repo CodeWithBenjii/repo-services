@@ -1,61 +1,76 @@
 import { randomUUID } from "node:crypto";
-import { createReadStream, createWriteStream, type ReadStream } from "node:fs";
-import { mkdir, rename, rm, stat } from "node:fs/promises";
+import { createWriteStream } from "node:fs";
+import { mkdir, readdir, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { finished } from "node:stream/promises";
 
-import { badRequest } from "@repo-services/core";
+import { badRequest, type StorageSettings } from "@repo-services/core";
 
-const SHA256_PATTERN = /^[a-f0-9]{64}$/;
+import { type BlobBackend, type BlobRange, type OpenBlobResult } from "./backend";
+import { FsBlobBackend } from "./fs";
+import { S3BlobBackend } from "./s3";
+
+export * from "./backend";
+export { FsBlobBackend, S3BlobBackend };
+
 const UPLOAD_ID_PATTERN = /^[a-zA-Z0-9-]{8,64}$/;
 
 export class ContentStore {
-  constructor(readonly root: string) {}
+  private readonly backend: BlobBackend;
 
-  async init(): Promise<void> {
-    await mkdir(join(this.root, "blobs", "sha256"), { recursive: true });
-    await mkdir(join(this.root, "uploads"), { recursive: true });
-    await mkdir(join(this.root, "tmp"), { recursive: true });
+  constructor(
+    readonly root: string,
+    storage: StorageSettings = { driver: "fs" },
+  ) {
+    if (storage.driver === "s3") {
+      if (!storage.s3) throw new Error("S3 storage settings are missing");
+      this.backend = new S3BlobBackend(storage.s3);
+    } else {
+      this.backend = new FsBlobBackend(root);
+    }
   }
 
-  blobPath(sha256: string): string {
-    if (!SHA256_PATTERN.test(sha256)) throw badRequest("invalid blob hash");
-    return join(this.root, "blobs", "sha256", sha256.slice(0, 2), sha256.slice(2));
+  async init(): Promise<void> {
+    await mkdir(join(this.root, "uploads"), { recursive: true });
+    await mkdir(join(this.root, "tmp"), { recursive: true });
+    await this.backend.init();
+  }
+
+  localBlobPath(sha256: string): string | null {
+    return this.backend.localPath(sha256);
   }
 
   async has(sha256: string): Promise<boolean> {
-    return (await this.size(sha256)) !== null;
+    return this.backend.has(sha256);
   }
 
   async size(sha256: string): Promise<number | null> {
-    try {
-      return (await stat(this.blobPath(sha256))).size;
-    } catch {
-      return null;
+    return this.backend.size(sha256);
+  }
+
+  async putFileFrom(tempPath: string, sha256: string): Promise<void> {
+    if (await this.backend.has(sha256)) {
+      await rm(tempPath, { force: true });
+      return;
+    }
+
+    await this.backend.putFile(tempPath, sha256);
+
+    if (this.backend.localPath(sha256) === null) {
+      await rm(tempPath, { force: true });
     }
   }
 
-  async putFileFrom(tempPath: string, sha256: string): Promise<string> {
-    const destination = this.blobPath(sha256);
-    await mkdir(dirname(destination), { recursive: true });
-    try {
-      await rename(tempPath, destination);
-    } catch (error) {
-      if (await this.has(sha256)) {
-        await rm(tempPath, { force: true });
-        return destination;
-      }
-      throw error;
-    }
-    return destination;
+  async readBlob(sha256: string): Promise<Buffer> {
+    return this.backend.readFile(sha256);
   }
 
-  createReadStream(sha256: string): ReadStream {
-    return createReadStream(this.blobPath(sha256));
+  async openBlob(sha256: string, range?: BlobRange): Promise<OpenBlobResult> {
+    return this.backend.open(sha256, range);
   }
 
   async delete(sha256: string): Promise<void> {
-    await rm(this.blobPath(sha256), { force: true });
+    await this.backend.delete(sha256);
   }
 
   tempPath(prefix = "upload"): string {
@@ -110,7 +125,6 @@ export class ContentStore {
   }
 
   async cleanupUploads(maxAgeMs: number): Promise<void> {
-    const { readdir } = await import("node:fs/promises");
     const directory = join(this.root, "uploads");
     const entries = await readdir(directory).catch(() => []);
     const now = Date.now();

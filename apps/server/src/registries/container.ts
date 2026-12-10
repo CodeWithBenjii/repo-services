@@ -1,5 +1,3 @@
-import { readFile } from "node:fs/promises";
-
 import {
   collectToHashedFile,
   hashExistingFile,
@@ -256,7 +254,7 @@ async function imageConfigMetadata(
 
   let config: Record<string, unknown>;
   try {
-    config = JSON.parse(await readFile(ctx.content.blobPath(found.blob.hashSha256), "utf8")) as Record<
+    config = JSON.parse((await ctx.content.readBlob(found.blob.hashSha256)).toString("utf8")) as Record<
       string,
       unknown
     >;
@@ -440,7 +438,7 @@ async function proxyContainerManifest(
     kind: isDigest(reference) ? "artifact" : "metadata",
   });
 
-  serveCacheEntry(res, ctx, entry, {
+  await serveCacheEntry(res, ctx, entry, {
     extraHeaders: {
       "Docker-Content-Digest": `sha256:${entry.blob.hashSha256}`,
       "Docker-Distribution-Api-Version": "registry/2.0",
@@ -514,7 +512,7 @@ async function proxyContainerBlob(
     kind: "artifact",
   });
 
-  serveCacheEntry(res, ctx, entry, {
+  await serveCacheEntry(res, ctx, entry, {
     contentType: "application/octet-stream",
     extraHeaders: {
       "Docker-Content-Digest": digest,
@@ -860,7 +858,7 @@ export function createContainerRouter(ctx: RegistryContext): Router {
 
         if (method === "GET") {
           ociHeaders(res, 200, { digest, contentLength: found.blob.size });
-          serveBlob(res, ctx, found.blob, { contentType: "application/octet-stream" });
+          await serveBlob(res, ctx, found.blob, { contentType: "application/octet-stream" });
           return;
         }
 
@@ -1029,7 +1027,7 @@ export function createContainerRouter(ctx: RegistryContext): Router {
           }
 
           ociHeaders(res, 200, { digest, contentLength: found.blob.size });
-          serveBlob(res, ctx, found.blob, { contentType });
+          await serveBlob(res, ctx, found.blob, { contentType });
           return;
         }
 

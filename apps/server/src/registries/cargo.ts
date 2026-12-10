@@ -267,7 +267,7 @@ export function createCargoRouter(ctx: RegistryContext): Router {
         throw notFound(version ? "package file not found" : "package not found");
       }
 
-      serveBlob(res, ctx, file.blob, {
+      await serveBlob(res, ctx, file.blob, {
         contentType: "application/gzip",
         filename: file.file.name,
         lastModified: file.file.createdAt,

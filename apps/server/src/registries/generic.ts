@@ -45,7 +45,7 @@ export function createGenericRouter(ctx: RegistryContext): Router {
       const file = ctx.store.getFile(version.id, param(req, "filename"));
       if (!file) throw notFound("package file not found");
 
-      serveBlob(res, ctx, file.blob, {
+      await serveBlob(res, ctx, file.blob, {
         filename: file.file.name,
         lastModified: file.file.createdAt,
       });

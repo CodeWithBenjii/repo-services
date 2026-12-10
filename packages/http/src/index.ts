@@ -11,10 +11,18 @@ export function asyncHandler(handler: Handler) {
 }
 
 export function sendJson(res: Response, status: number, body: unknown): void {
+  if (res.req.method.toUpperCase() === "HEAD") {
+    res.status(status).type("application/json; charset=utf-8").end();
+    return;
+  }
   res.status(status).type("application/json; charset=utf-8").send(JSON.stringify(body));
 }
 
 export function sendText(res: Response, status: number, body: string): void {
+  if (res.req.method.toUpperCase() === "HEAD") {
+    res.status(status).type("text/plain; charset=utf-8").end();
+    return;
+  }
   res.status(status).type("text/plain; charset=utf-8").send(body);
 }
 
@@ -27,7 +35,7 @@ export function guessBaseUrl(req: Request, configured?: string): string {
   return `${req.protocol}://${req.get("host")}`;
 }
 
-function contentDisposition(filename: string): string {
+export function contentDisposition(filename: string): string {
   const fallback = filename.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
   return `attachment; filename="${fallback}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
 }

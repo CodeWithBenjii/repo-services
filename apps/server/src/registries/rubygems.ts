@@ -364,7 +364,7 @@ export function createRubyGemsRouter(ctx: RegistryContext): Router {
         throw notFound(versions.length === 1 ? "package file not found" : "package not found");
       }
 
-      serveBlob(res, ctx, file.blob, {
+      await serveBlob(res, ctx, file.blob, {
         filename: file.file.name,
         lastModified: file.file.createdAt,
       });

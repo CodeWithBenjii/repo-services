@@ -29,7 +29,7 @@ Supported registries:
 apps/server            Express app, auth, routing, registry handlers
 packages/core          Hashing, tar/zip readers, semver, errors, config
 packages/db            Drizzle schema, migrations, package/blob repository
-packages/storage       Local filesystem content store
+packages/storage       Content store backed by local filesystem or S3
 packages/http          Express helpers shared by the registry handlers
 packages/proxy         Pull-through fetch client and shared response cache
 ```
@@ -48,10 +48,42 @@ Copy `.env.example` to `.env` and set at least `API_KEY`.
 | `DATABASE_PATH` | `./data/registry.db` | SQLite database file |
 | `BASE_URL` | derived from request | Public URL used in generated metadata |
 | `MAX_UPLOAD_BYTES` | `1073741824` | Upload size cap (1 GiB) |
+| `STORAGE_DRIVER` | `fs` | Blob backend: `fs` or `s3` |
+| `S3_BUCKET` | – | Required when `STORAGE_DRIVER=s3` |
+| `S3_REGION` | `us-east-1` | S3 region |
+| `S3_ENDPOINT` | AWS default | Custom endpoint for MinIO, R2, etc. |
+| `S3_PREFIX` | – | Optional key prefix under the bucket |
+| `S3_FORCE_PATH_STYLE` | `false` | Set `true` for MinIO and most self-hosted S3 |
+| `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | SDK default chain | Optional explicit credentials |
+| `S3_SESSION_TOKEN` | – | Optional temporary credential token |
 
 Authentication accepts the key as a Bearer token, as the password of HTTP Basic
 auth, or as the raw `Authorization` value. The username of Basic auth may be
 the owner name or the API key itself.
+
+## Object storage
+
+Set `STORAGE_DRIVER=s3` to keep blobs and proxy-cache objects in S3 instead of
+under `DATA_DIR`. Upload staging and temporary files still use local disk under
+`DATA_DIR/uploads` and `DATA_DIR/tmp`, so give the host enough temporary space
+for the largest in-flight upload.
+
+```bash
+STORAGE_DRIVER=s3
+S3_BUCKET=repo-services
+S3_REGION=us-east-1
+S3_ENDPOINT=http://localhost:9000
+S3_FORCE_PATH_STYLE=true
+S3_ACCESS_KEY_ID=minio
+S3_SECRET_ACCESS_KEY=minio-secret
+```
+
+Blob keys use the existing content-addressed layout
+`<prefix>blobs/sha256/<aa>/<rest>`. The bucket must exist before startup. The
+server performs a `HeadBucket` check and logs a warning if it is unreachable;
+individual operations then surface the underlying S3 error. Leaving
+`S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY` unset uses the AWS SDK default
+credential chain (environment, shared config, instance role, and so on).
 
 ## Proxying and caching
 
