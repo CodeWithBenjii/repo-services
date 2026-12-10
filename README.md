@@ -19,9 +19,9 @@ Supported registries:
 ## Stack
 
 - **Runtime**: Bun
-- **HTTP**: Express 4
+- **HTTP**: Express 5
 - **Database**: SQLite via Drizzle ORM (`drizzle-orm/bun-sqlite`)
-- **Assets**: local filesystem content-addressed store under `DATA_DIR`
+- **Assets**: content-addressed storage on the local filesystem or S3
 
 ## Layout
 
@@ -45,7 +45,8 @@ environment values take precedence over `env.json`.
 | - | - | - |
 | `PORT` | `3000` | HTTP port |
 | `OWNER_NAME` | `admin` | The single registry owner used in API paths |
-| `API_KEY` | – | The single API key accepted for authentication |
+| `API_KEY` | – | Registry API key and management administrator token |
+| `MANAGEMENT_READ_TOKEN` | – | Optional read-only management and metrics token |
 | `REQUIRE_AUTH_FOR_READ` | `false` | Require the API key for read endpoints too |
 | `DATA_DIR` | `./data` | Blob and upload storage |
 | `DATABASE_PATH` | `./data/registry.db` | SQLite database file |
@@ -59,15 +60,54 @@ environment values take precedence over `env.json`.
 | `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | SDK default chain | Optional explicit credentials |
 | `S3_SESSION_TOKEN` | – | Optional temporary credential token |
 
-Authentication accepts the key as a Bearer token, as the password of HTTP Basic
-auth, or as the raw `Authorization` value. The username of Basic auth may be
-the owner name or the API key itself.
+Registry authentication accepts the key as a Bearer token, as the password of
+HTTP Basic auth, or as the raw `Authorization` value. The username of Basic auth
+may be the owner name or the API key itself.
+
+Management endpoints and `/metrics` intentionally accept only standard Bearer
+authentication. `API_KEY` grants administrator access, including cache
+mutations. `MANAGEMENT_READ_TOKEN` grants read-only access and cannot purge or
+delete cache entries. Registry raw-Authorization and Basic compatibility do not
+apply to the management plane.
 
 Only `API_KEY` is required. Optional credentials are `UPSTREAM_NPM_TOKEN` for a
 private npm registry, `UPSTREAM_CONTAINER_USERNAME`/`_PASSWORD` for a private
 OCI registry, and `S3_ACCESS_KEY_ID`/`S3_SECRET_ACCESS_KEY` (plus
 `S3_SESSION_TOKEN` for temporary credentials) when S3 is enabled. S3 credentials
 may be omitted to use the AWS SDK default credential chain.
+
+## Management and observability
+
+The management API is mounted at `/api/manage/v1`; its OpenAPI document is
+available at `/api/manage/v1/openapi.json`. `/healthz` and `/readyz` are public,
+while `/metrics` requires management Bearer authentication.
+
+```bash
+# Read-only service status
+curl -H "Authorization: Bearer $MANAGEMENT_READ_TOKEN" \
+  http://localhost:3000/api/manage/v1/status
+
+# Seven days of download analytics
+curl -G -H "Authorization: Bearer $MANAGEMENT_READ_TOKEN" \
+  --data-urlencode 'from=2026-12-04T00:00:00Z' \
+  --data-urlencode 'to=2026-12-11T00:00:00Z' \
+  http://localhost:3000/api/manage/v1/analytics/overview
+
+# Prometheus metrics
+curl -H "Authorization: Bearer $MANAGEMENT_READ_TOKEN" \
+  http://localhost:3000/metrics
+
+# Preview an expired-cache purge; dryRun defaults to true
+curl -X POST -H "Authorization: Bearer $API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"expiredOnly":true}' \
+  http://localhost:3000/api/manage/v1/cache/purge
+```
+
+Requests produce structured JSON Lines logs and SQLite-backed usage, audit, and
+error events. Analytics count only successful, non-aborted GET artifact
+responses as downloads. Prometheus labels are bounded and do not contain package
+names, filenames, raw URLs, IP addresses, or user agents.
 
 ## Object storage
 
@@ -172,7 +212,7 @@ docker push localhost:3000/admin/app:latest
 ## Differences from Gitea
 
 - One owner and one API key; there are no users, organisations, scopes or quotas.
-- Blobs are stored on the local filesystem only.
+- Blobs use content-addressed filesystem or S3-compatible object storage.
 - Cargo's index is served over the sparse HTTP protocol; no Git index repository
   is created.
 - Container token auth returns the API key as the bearer token. Anonymous pulls
