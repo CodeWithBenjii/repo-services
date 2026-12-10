@@ -93,4 +93,8 @@ docker push localhost:3000/admin/app:latest
 - Blobs are stored on the local filesystem only.
 - Cargo's index is served over the sparse HTTP protocol; no Git index repository
   is created.
-- Container token auth returns the API key as the bearer token.
+- Container token auth returns the API key as the bearer token. Anonymous pulls
+  receive the read-only token `anonymous` when `REQUIRE_AUTH_FOR_READ=false`.
+- RubyGems yank expects an `application/x-www-form-urlencoded` body.
+- Deleting a package removes its files and versions but leaves content-addressed
+  blobs on disk for other packages to share.
