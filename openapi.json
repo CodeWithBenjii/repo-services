@@ -1,0 +1,525 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Repo Services Control Plane API",
+    "version": "0.1.0",
+    "description": "Design contract for repo-services management and observability. Only GET /healthz is currently implemented. Paths marked x-implementation-status: proposed are not live server routes yet. Registry protocol endpoints remain separate and follow their respective npm, Cargo, Helm, Gitea Generic, GOPROXY, RubyGems, Swift, and OCI specifications.",
+    "license": { "name": "MIT" }
+  },
+  "servers": [{ "url": "/", "description": "Current repo-services origin" }],
+  "tags": [
+    { "name": "Operations", "description": "Health, readiness, metrics, and the API contract." },
+    { "name": "Inventory", "description": "Service, registry, package, version, and file inventory." },
+    { "name": "Storage", "description": "Content storage and upstream cache management." },
+    { "name": "Analytics", "description": "Usage, transfer, client, and upstream analytics." },
+    { "name": "Events", "description": "Structured usage, audit, and error events." }
+  ],
+  "security": [{ "bearerAuth": [] }],
+  "paths": {
+    "/healthz": {
+      "x-implementation-status": "implemented",
+      "get": {
+        "tags": ["Operations"], "operationId": "getLiveness", "summary": "Get process liveness",
+        "description": "Existing lightweight liveness probe. It performs no dependency checks.", "security": [],
+        "responses": { "200": { "description": "The server process is alive.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Health" } } } } }
+      }
+    },
+    "/readyz": {
+      "x-implementation-status": "proposed",
+      "get": {
+        "tags": ["Operations"], "operationId": "getReadiness", "summary": "Get service readiness",
+        "description": "Checks database access, migration state, and content-store accessibility.", "security": [],
+        "responses": {
+          "200": { "description": "All required dependencies are ready.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Readiness" } } } },
+          "503": { "description": "A required dependency is unavailable.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Readiness" } } } }
+        }
+      }
+    },
+    "/metrics": {
+      "x-implementation-status": "proposed",
+      "get": {
+        "tags": ["Operations"], "operationId": "getPrometheusMetrics", "summary": "Get Prometheus metrics",
+        "description": "Returns bounded-label Prometheus text metrics. Deployments should restrict this endpoint to a private network or a dedicated metrics credential.",
+        "responses": {
+          "200": { "description": "Prometheus text exposition.", "content": { "text/plain": { "schema": { "type": "string" } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      }
+    },
+    "/api/manage/v1/openapi.json": {
+      "x-implementation-status": "proposed",
+      "get": {
+        "tags": ["Operations"], "operationId": "getControlPlaneOpenApi", "summary": "Get this OpenAPI document", "security": [],
+        "responses": { "200": { "description": "The control-plane OpenAPI document.", "content": { "application/json": { "schema": { "type": "object" } } } } }
+      }
+    },
+    "/api/manage/v1/status": {
+      "x-implementation-status": "proposed",
+      "get": {
+        "tags": ["Inventory"], "operationId": "getServiceStatus", "summary": "Get sanitized service status",
+        "responses": {
+          "200": { "description": "Current service status.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ServiceStatusResponse" } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      }
+    },
+    "/api/manage/v1/registries": {
+      "x-implementation-status": "proposed",
+      "get": {
+        "tags": ["Inventory"], "operationId": "listRegistries", "summary": "List registries and their capabilities",
+        "responses": {
+          "200": { "description": "Configured registries.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RegistryListResponse" } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      }
+    },
+    "/api/manage/v1/packages": {
+      "x-implementation-status": "proposed",
+      "get": {
+        "tags": ["Inventory"], "operationId": "listPackages", "summary": "Search and list packages",
+        "parameters": [
+          { "$ref": "#/components/parameters/RegistryFilter" },
+          { "name": "q", "in": "query", "description": "Case-insensitive package-name search.", "schema": { "type": "string", "maxLength": 256 } },
+          { "name": "origin", "in": "query", "schema": { "$ref": "#/components/schemas/PackageOrigin" } },
+          { "$ref": "#/components/parameters/Limit" }, { "$ref": "#/components/parameters/Cursor" }
+        ],
+        "responses": {
+          "200": { "description": "A page of packages.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PackageListResponse" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" }, "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      }
+    },
+    "/api/manage/v1/packages/{packageId}": {
+      "x-implementation-status": "proposed", "parameters": [{ "$ref": "#/components/parameters/PackageId" }],
+      "get": {
+        "tags": ["Inventory"], "operationId": "getPackage", "summary": "Get package details",
+        "responses": {
+          "200": { "description": "Package details.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PackageResponse" } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" }, "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/api/manage/v1/packages/{packageId}/versions": {
+      "x-implementation-status": "proposed", "parameters": [{ "$ref": "#/components/parameters/PackageId" }],
+      "get": {
+        "tags": ["Inventory"], "operationId": "listPackageVersions", "summary": "List package versions",
+        "parameters": [{ "$ref": "#/components/parameters/Limit" }, { "$ref": "#/components/parameters/Cursor" }],
+        "responses": {
+          "200": { "description": "A page of versions.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/VersionListResponse" } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" }, "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/api/manage/v1/packages/{packageId}/files": {
+      "x-implementation-status": "proposed", "parameters": [{ "$ref": "#/components/parameters/PackageId" }],
+      "get": {
+        "tags": ["Inventory"], "operationId": "listPackageFiles", "summary": "List files belonging to a package",
+        "parameters": [
+          { "name": "versionId", "in": "query", "schema": { "type": "integer", "format": "int64", "minimum": 1 } },
+          { "$ref": "#/components/parameters/Limit" }, { "$ref": "#/components/parameters/Cursor" }
+        ],
+        "responses": {
+          "200": { "description": "A page of package files.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/FileListResponse" } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" }, "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/api/manage/v1/packages/{packageId}/activity": {
+      "x-implementation-status": "proposed", "parameters": [{ "$ref": "#/components/parameters/PackageId" }],
+      "get": {
+        "tags": ["Analytics"], "operationId": "getPackageActivity", "summary": "Get package download and transfer activity",
+        "parameters": [
+          { "$ref": "#/components/parameters/From" }, { "$ref": "#/components/parameters/To" },
+          { "name": "interval", "in": "query", "schema": { "$ref": "#/components/schemas/TimeInterval" }, "required": true }
+        ],
+        "responses": {
+          "200": { "description": "Package activity time series.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TimeSeriesResponse" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" }, "401": { "$ref": "#/components/responses/Unauthorized" }, "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/api/manage/v1/storage/summary": {
+      "x-implementation-status": "proposed",
+      "get": {
+        "tags": ["Storage"], "operationId": "getStorageSummary", "summary": "Get logical and physical storage consumption",
+        "responses": {
+          "200": { "description": "Storage inventory and consumption.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/StorageSummaryResponse" } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      }
+    },
+    "/api/manage/v1/upstreams": {
+      "x-implementation-status": "proposed",
+      "get": {
+        "tags": ["Storage"], "operationId": "listUpstreams", "summary": "List sanitized upstream configurations and health",
+        "responses": {
+          "200": { "description": "Configured upstreams without credentials.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/UpstreamListResponse" } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      }
+    },
+    "/api/manage/v1/cache/summary": {
+      "x-implementation-status": "proposed",
+      "get": {
+        "tags": ["Storage"], "operationId": "getCacheSummary", "summary": "Get cache entries, bytes, and expiry totals",
+        "responses": {
+          "200": { "description": "Proxy cache summary.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CacheSummaryResponse" } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      }
+    },
+    "/api/manage/v1/cache/entries": {
+      "x-implementation-status": "proposed",
+      "get": {
+        "tags": ["Storage"], "operationId": "listCacheEntries", "summary": "List proxy cache entries",
+        "description": "Raw upstream URLs and signed query strings are intentionally excluded.",
+        "parameters": [
+          { "$ref": "#/components/parameters/RegistryFilter" },
+          { "name": "upstreamId", "in": "query", "schema": { "type": "string", "maxLength": 100 } },
+          { "name": "expired", "in": "query", "schema": { "type": "boolean" } },
+          { "$ref": "#/components/parameters/Limit" }, { "$ref": "#/components/parameters/Cursor" }
+        ],
+        "responses": {
+          "200": { "description": "A page of cache entries.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CacheEntryListResponse" } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      }
+    },
+    "/api/manage/v1/cache/entries/{entryId}": {
+      "x-implementation-status": "proposed",
+      "parameters": [{ "name": "entryId", "in": "path", "required": true, "description": "Opaque cache-entry identifier returned by the list endpoint.", "schema": { "type": "string", "minLength": 1, "maxLength": 512 } }],
+      "delete": {
+        "tags": ["Storage"], "operationId": "deleteCacheEntry", "summary": "Delete one cache entry",
+        "description": "Requires the administrator API key. Referenced shared blobs must remain available to other packages and cache entries.",
+        "responses": {
+          "204": { "description": "The entry was deleted or did not exist." }, "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" }, "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      }
+    },
+    "/api/manage/v1/cache/purge": {
+      "x-implementation-status": "proposed",
+      "post": {
+        "tags": ["Storage"], "operationId": "purgeCache", "summary": "Purge matching proxy cache entries",
+        "description": "Requires the administrator API key. dryRun defaults to true so callers must explicitly opt into deletion.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CachePurgeRequest" } } } },
+        "responses": {
+          "200": { "description": "Dry-run or completed purge result.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CachePurgeResponse" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" }, "401": { "$ref": "#/components/responses/Unauthorized" }, "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      }
+    },
+    "/api/manage/v1/analytics/overview": {
+      "x-implementation-status": "proposed",
+      "get": {
+        "tags": ["Analytics"], "operationId": "getAnalyticsOverview", "summary": "Get aggregate usage and operations analytics",
+        "parameters": [{ "$ref": "#/components/parameters/From" }, { "$ref": "#/components/parameters/To" }, { "$ref": "#/components/parameters/RegistryFilter" }],
+        "responses": {
+          "200": { "description": "Analytics overview for the requested range.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AnalyticsOverviewResponse" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" }, "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      }
+    },
+    "/api/manage/v1/analytics/timeseries": {
+      "x-implementation-status": "proposed",
+      "get": {
+        "tags": ["Analytics"], "operationId": "getAnalyticsTimeSeries", "summary": "Get an analytics time series",
+        "parameters": [
+          { "name": "metric", "in": "query", "required": true, "schema": { "type": "string", "enum": ["downloads", "bytes", "requests", "errors", "publishes", "cache_hits", "upstream_requests"] } },
+          { "name": "interval", "in": "query", "required": true, "schema": { "$ref": "#/components/schemas/TimeInterval" } },
+          { "$ref": "#/components/parameters/From" }, { "$ref": "#/components/parameters/To" }, { "$ref": "#/components/parameters/RegistryFilter" },
+          { "name": "packageId", "in": "query", "schema": { "type": "integer", "format": "int64", "minimum": 1 } },
+          { "name": "origin", "in": "query", "schema": { "$ref": "#/components/schemas/EventOrigin" } }
+        ],
+        "responses": {
+          "200": { "description": "The requested time series.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TimeSeriesResponse" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" }, "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      }
+    },
+    "/api/manage/v1/analytics/top-packages": {
+      "x-implementation-status": "proposed",
+      "get": {
+        "tags": ["Analytics"], "operationId": "getTopPackages", "summary": "Rank packages by downloads, bytes, or errors",
+        "parameters": [
+          { "name": "metric", "in": "query", "required": true, "schema": { "type": "string", "enum": ["downloads", "bytes", "errors"] } },
+          { "$ref": "#/components/parameters/From" }, { "$ref": "#/components/parameters/To" }, { "$ref": "#/components/parameters/RegistryFilter" },
+          { "name": "origin", "in": "query", "schema": { "$ref": "#/components/schemas/PackageOrigin" } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 } }
+        ],
+        "responses": {
+          "200": { "description": "Ranked package analytics.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TopPackagesResponse" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" }, "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      }
+    },
+    "/api/manage/v1/analytics/upstreams": {
+      "x-implementation-status": "proposed",
+      "get": {
+        "tags": ["Analytics"], "operationId": "getUpstreamAnalytics", "summary": "Get upstream traffic, latency, cache, and failure analytics",
+        "parameters": [{ "$ref": "#/components/parameters/From" }, { "$ref": "#/components/parameters/To" }, { "$ref": "#/components/parameters/RegistryFilter" }],
+        "responses": {
+          "200": { "description": "Per-upstream analytics.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/UpstreamAnalyticsResponse" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" }, "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      }
+    },
+    "/api/manage/v1/analytics/clients": {
+      "x-implementation-status": "proposed",
+      "get": {
+        "tags": ["Analytics"], "operationId": "getClientAnalytics", "summary": "Get normalized client-family usage",
+        "parameters": [{ "$ref": "#/components/parameters/From" }, { "$ref": "#/components/parameters/To" }, { "$ref": "#/components/parameters/RegistryFilter" }],
+        "responses": {
+          "200": { "description": "Per-client analytics based on normalized user agents.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ClientAnalyticsResponse" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" }, "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      }
+    },
+    "/api/manage/v1/events": {
+      "x-implementation-status": "proposed",
+      "get": {
+        "tags": ["Events"], "operationId": "listUsageEvents", "summary": "List structured usage events",
+        "parameters": [
+          { "name": "kind", "in": "query", "schema": { "$ref": "#/components/schemas/EventType" } },
+          { "$ref": "#/components/parameters/RegistryFilter" }, { "name": "result", "in": "query", "schema": { "$ref": "#/components/schemas/EventResult" } },
+          { "$ref": "#/components/parameters/From" }, { "$ref": "#/components/parameters/To" },
+          { "$ref": "#/components/parameters/Limit" }, { "$ref": "#/components/parameters/Cursor" }
+        ],
+        "responses": {
+          "200": { "description": "A page of usage events.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/UsageEventListResponse" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" }, "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      }
+    },
+    "/api/manage/v1/audit-events": {
+      "x-implementation-status": "proposed",
+      "get": {
+        "tags": ["Events"], "operationId": "listAuditEvents", "summary": "List successful and failed administrative or package mutations",
+        "parameters": [{ "$ref": "#/components/parameters/RegistryFilter" }, { "$ref": "#/components/parameters/From" }, { "$ref": "#/components/parameters/To" }, { "$ref": "#/components/parameters/Limit" }, { "$ref": "#/components/parameters/Cursor" }],
+        "responses": {
+          "200": { "description": "A page of audit events.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AuditEventListResponse" } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      }
+    },
+    "/api/manage/v1/errors": {
+      "x-implementation-status": "proposed",
+      "get": {
+        "tags": ["Events"], "operationId": "listErrorEvents", "summary": "List structured request and upstream errors",
+        "parameters": [
+          { "$ref": "#/components/parameters/RegistryFilter" }, { "name": "upstreamId", "in": "query", "schema": { "type": "string", "maxLength": 100 } },
+          { "$ref": "#/components/parameters/From" }, { "$ref": "#/components/parameters/To" }, { "$ref": "#/components/parameters/Limit" }, { "$ref": "#/components/parameters/Cursor" }
+        ],
+        "responses": {
+          "200": { "description": "A page of sanitized error events.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEventListResponse" } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": { "type": "http", "scheme": "bearer", "description": "A read-only management token permits GET operations. The existing API_KEY acts as the administrator credential and additionally permits cache mutations. Registry-specific Basic, raw Authorization, and OCI anonymous-token behaviour is not used by this API." }
+    },
+    "parameters": {
+      "RegistryFilter": { "name": "registry", "in": "query", "schema": { "$ref": "#/components/schemas/RegistryType" } },
+      "From": { "name": "from", "in": "query", "required": true, "description": "Inclusive RFC 3339 UTC range start.", "schema": { "type": "string", "format": "date-time" } },
+      "To": { "name": "to", "in": "query", "required": true, "description": "Exclusive RFC 3339 UTC range end.", "schema": { "type": "string", "format": "date-time" } },
+      "Limit": { "name": "limit", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 100, "default": 50 } },
+      "Cursor": { "name": "cursor", "in": "query", "description": "Opaque cursor returned by the preceding page.", "schema": { "type": "string", "maxLength": 2048 } },
+      "PackageId": { "name": "packageId", "in": "path", "required": true, "description": "Stable numeric package identifier.", "schema": { "type": "integer", "format": "int64", "minimum": 1 } }
+    },
+    "responses": {
+      "BadRequest": { "description": "The request parameters or body are invalid.", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
+      "Unauthorized": { "description": "Authentication is missing or invalid.", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
+      "Forbidden": { "description": "The credential lacks administrator scope.", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
+      "NotFound": { "description": "The requested resource does not exist.", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } }
+    },
+    "schemas": {
+      "RegistryType": { "type": "string", "enum": ["npm", "cargo", "helm", "generic", "go", "rubygems", "swift", "oci"] },
+      "PackageOrigin": { "type": "string", "enum": ["local", "proxy"] },
+      "EventOrigin": { "type": "string", "enum": ["local", "cache_fresh", "cache_stale", "upstream_live", "unknown"] },
+      "EventType": { "type": "string", "enum": ["metadata.fetch", "artifact.download", "package.publish", "package.delete", "version.yank", "version.unyank", "tag.update", "blob.upload", "manifest.fetch", "auth.verify"] },
+      "EventResult": { "type": "string", "enum": ["success", "error", "aborted", "rejected"] },
+      "TimeInterval": { "type": "string", "enum": ["hour", "day", "week", "month"] },
+      "CacheKind": { "type": "string", "enum": ["metadata", "artifact"] },
+      "ByteCount": { "type": "integer", "format": "int64", "minimum": 0 },
+      "Page": { "type": "object", "required": ["nextCursor"], "properties": { "nextCursor": { "type": ["string", "null"] } } },
+      "Problem": {
+        "type": "object", "required": ["status", "title", "code", "requestId"],
+        "properties": {
+          "type": { "type": "string", "format": "uri" }, "title": { "type": "string" }, "status": { "type": "integer", "minimum": 400, "maximum": 599 },
+          "detail": { "type": "string" }, "instance": { "type": "string" }, "code": { "type": "string", "pattern": "^[a-z][a-z0-9_.-]+$" }, "requestId": { "type": "string" }
+        }
+      },
+      "Health": { "type": "object", "required": ["status"], "properties": { "status": { "type": "string", "const": "ok" } } },
+      "DependencyStatus": { "type": "object", "required": ["status"], "properties": { "status": { "type": "string", "enum": ["ok", "error"] }, "detail": { "type": "string" } } },
+      "Readiness": {
+        "type": "object", "required": ["status", "checks"],
+        "properties": {
+          "status": { "type": "string", "enum": ["ok", "error"] },
+          "checks": {
+            "type": "object", "required": ["database", "migrations", "storage"],
+            "properties": { "database": { "$ref": "#/components/schemas/DependencyStatus" }, "migrations": { "$ref": "#/components/schemas/DependencyStatus" }, "storage": { "$ref": "#/components/schemas/DependencyStatus" } }
+          }
+        }
+      },
+      "ServiceStatus": {
+        "type": "object", "required": ["service", "version", "startedAt", "owner", "database", "storage"],
+        "properties": {
+          "service": { "type": "string", "const": "repo-services" }, "version": { "type": "string" }, "commit": { "type": "string" },
+          "startedAt": { "type": "string", "format": "date-time" }, "uptimeSeconds": { "type": "integer", "minimum": 0 }, "owner": { "type": "string" },
+          "database": { "$ref": "#/components/schemas/DependencyStatus" },
+          "storage": { "allOf": [{ "$ref": "#/components/schemas/DependencyStatus" }, { "type": "object", "properties": { "driver": { "type": "string", "enum": ["fs", "s3"] } } }] },
+          "proxyEnabled": { "type": "boolean" }
+        }
+      },
+      "ServiceStatusResponse": { "type": "object", "required": ["data"], "properties": { "data": { "$ref": "#/components/schemas/ServiceStatus" } } },
+      "Registry": {
+        "type": "object", "required": ["id", "basePath", "capabilities", "packageCount"],
+        "properties": {
+          "id": { "$ref": "#/components/schemas/RegistryType" }, "basePath": { "type": "string" },
+          "capabilities": { "type": "array", "items": { "type": "string", "enum": ["read", "publish", "delete", "yank", "dist-tags", "proxy", "upload"] }, "uniqueItems": true },
+          "packageCount": { "type": "integer", "minimum": 0 }, "readAuthenticationRequired": { "type": "boolean" }
+        }
+      },
+      "RegistryListResponse": { "type": "object", "required": ["data"], "properties": { "data": { "type": "array", "items": { "$ref": "#/components/schemas/Registry" } } } },
+      "Package": {
+        "type": "object", "required": ["id", "registry", "name", "owner", "origin", "createdAt"],
+        "properties": {
+          "id": { "type": "integer", "format": "int64", "minimum": 1 }, "registry": { "$ref": "#/components/schemas/RegistryType" },
+          "name": { "type": "string" }, "owner": { "type": "string" }, "origin": { "$ref": "#/components/schemas/PackageOrigin" },
+          "createdAt": { "type": "string", "format": "date-time" }, "versionCount": { "type": "integer", "minimum": 0 }, "logicalBytes": { "$ref": "#/components/schemas/ByteCount" }
+        }
+      },
+      "PackageResponse": { "type": "object", "required": ["data"], "properties": { "data": { "$ref": "#/components/schemas/Package" } } },
+      "PackageListResponse": { "type": "object", "required": ["data", "page"], "properties": { "data": { "type": "array", "items": { "$ref": "#/components/schemas/Package" } }, "page": { "$ref": "#/components/schemas/Page" } } },
+      "PackageVersion": {
+        "type": "object", "required": ["id", "packageId", "version", "createdAt", "internal"],
+        "properties": {
+          "id": { "type": "integer", "format": "int64", "minimum": 1 }, "packageId": { "type": "integer", "format": "int64", "minimum": 1 },
+          "version": { "type": "string" }, "createdAt": { "type": "string", "format": "date-time" }, "internal": { "type": "boolean" },
+          "yanked": { "type": "boolean" }, "tags": { "type": "array", "items": { "type": "string" }, "uniqueItems": true }, "logicalBytes": { "$ref": "#/components/schemas/ByteCount" }
+        }
+      },
+      "VersionListResponse": { "type": "object", "required": ["data", "page"], "properties": { "data": { "type": "array", "items": { "$ref": "#/components/schemas/PackageVersion" } }, "page": { "$ref": "#/components/schemas/Page" } } },
+      "PackageFile": {
+        "type": "object", "required": ["id", "versionId", "name", "size", "sha256", "createdAt"],
+        "properties": {
+          "id": { "type": "integer", "format": "int64", "minimum": 1 }, "versionId": { "type": "integer", "format": "int64", "minimum": 1 },
+          "name": { "type": "string" }, "size": { "$ref": "#/components/schemas/ByteCount" }, "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+          "contentType": { "type": "string" }, "lead": { "type": "boolean" }, "createdAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "FileListResponse": { "type": "object", "required": ["data", "page"], "properties": { "data": { "type": "array", "items": { "$ref": "#/components/schemas/PackageFile" } }, "page": { "$ref": "#/components/schemas/Page" } } },
+      "StorageSummary": {
+        "type": "object", "required": ["driver", "packages", "versions", "files", "blobs", "logicalBytes", "physicalBytes", "deduplicatedBytes"],
+        "properties": {
+          "driver": { "type": "string", "enum": ["fs", "s3"] }, "packages": { "type": "integer", "minimum": 0 }, "versions": { "type": "integer", "minimum": 0 },
+          "files": { "type": "integer", "minimum": 0 }, "blobs": { "type": "integer", "minimum": 0 },
+          "logicalBytes": { "$ref": "#/components/schemas/ByteCount" }, "physicalBytes": { "$ref": "#/components/schemas/ByteCount" },
+          "deduplicatedBytes": { "$ref": "#/components/schemas/ByteCount" }, "temporaryUploadBytes": { "$ref": "#/components/schemas/ByteCount" }, "filesystemFreeBytes": { "$ref": "#/components/schemas/ByteCount" },
+          "byRegistry": { "type": "array", "items": { "type": "object", "required": ["registry", "packages", "versions", "logicalBytes"], "properties": { "registry": { "$ref": "#/components/schemas/RegistryType" }, "packages": { "type": "integer", "minimum": 0 }, "versions": { "type": "integer", "minimum": 0 }, "logicalBytes": { "$ref": "#/components/schemas/ByteCount" } } } }
+        }
+      },
+      "StorageSummaryResponse": { "type": "object", "required": ["data"], "properties": { "data": { "$ref": "#/components/schemas/StorageSummary" } } },
+      "Upstream": {
+        "type": "object", "required": ["id", "registry", "enabled", "status"],
+        "properties": {
+          "id": { "type": "string" }, "registry": { "$ref": "#/components/schemas/RegistryType" }, "enabled": { "type": "boolean" },
+          "baseUrl": { "type": "string", "format": "uri", "description": "Sanitized URL without userinfo or sensitive query parameters." },
+          "status": { "type": "string", "enum": ["unknown", "healthy", "degraded", "unavailable"] },
+          "lastSuccessAt": { "type": ["string", "null"], "format": "date-time" }, "lastFailureAt": { "type": ["string", "null"], "format": "date-time" }
+        }
+      },
+      "UpstreamListResponse": { "type": "object", "required": ["data"], "properties": { "data": { "type": "array", "items": { "$ref": "#/components/schemas/Upstream" } } } },
+      "CacheSummary": {
+        "type": "object", "required": ["entries", "bytes", "expiredEntries", "maxBytes"],
+        "properties": {
+          "entries": { "type": "integer", "minimum": 0 }, "bytes": { "$ref": "#/components/schemas/ByteCount" }, "expiredEntries": { "type": "integer", "minimum": 0 }, "maxBytes": { "$ref": "#/components/schemas/ByteCount" },
+          "byRegistry": { "type": "array", "items": { "type": "object", "required": ["registry", "entries", "bytes"], "properties": { "registry": { "$ref": "#/components/schemas/RegistryType" }, "entries": { "type": "integer", "minimum": 0 }, "bytes": { "$ref": "#/components/schemas/ByteCount" } } } }
+        }
+      },
+      "CacheSummaryResponse": { "type": "object", "required": ["data"], "properties": { "data": { "$ref": "#/components/schemas/CacheSummary" } } },
+      "CacheEntry": {
+        "type": "object", "required": ["id", "registry", "upstreamId", "kind", "size", "status", "createdAt", "expiresAt", "expired"],
+        "properties": {
+          "id": { "type": "string" }, "registry": { "$ref": "#/components/schemas/RegistryType" }, "upstreamId": { "type": "string" }, "kind": { "$ref": "#/components/schemas/CacheKind" },
+          "size": { "$ref": "#/components/schemas/ByteCount" }, "status": { "type": "integer", "minimum": 100, "maximum": 599 }, "contentType": { "type": "string" },
+          "createdAt": { "type": "string", "format": "date-time" }, "expiresAt": { "type": "string", "format": "date-time" }, "expired": { "type": "boolean" }
+        }
+      },
+      "CacheEntryListResponse": { "type": "object", "required": ["data", "page"], "properties": { "data": { "type": "array", "items": { "$ref": "#/components/schemas/CacheEntry" } }, "page": { "$ref": "#/components/schemas/Page" } } },
+      "CachePurgeRequest": { "type": "object", "properties": { "registry": { "$ref": "#/components/schemas/RegistryType" }, "upstreamId": { "type": "string", "maxLength": 100 }, "expiredOnly": { "type": "boolean", "default": false }, "olderThan": { "type": "string", "format": "date-time" }, "dryRun": { "type": "boolean", "default": true } } },
+      "CachePurgeResult": { "type": "object", "required": ["dryRun", "matchedEntries", "purgedEntries", "reclaimableBytes"], "properties": { "dryRun": { "type": "boolean" }, "matchedEntries": { "type": "integer", "minimum": 0 }, "purgedEntries": { "type": "integer", "minimum": 0 }, "reclaimableBytes": { "$ref": "#/components/schemas/ByteCount" } } },
+      "CachePurgeResponse": { "type": "object", "required": ["data"], "properties": { "data": { "$ref": "#/components/schemas/CachePurgeResult" } } },
+      "AnalyticsOverview": {
+        "type": "object", "required": ["from", "to", "downloads", "bytesServed", "requests", "errors", "abortedTransfers", "publishes", "cache", "upstreams"],
+        "properties": {
+          "from": { "type": "string", "format": "date-time" }, "to": { "type": "string", "format": "date-time" },
+          "downloads": { "type": "object", "required": ["local", "proxy", "total"], "properties": { "local": { "type": "integer", "minimum": 0 }, "proxy": { "type": "integer", "minimum": 0 }, "total": { "type": "integer", "minimum": 0 } } },
+          "bytesServed": { "$ref": "#/components/schemas/ByteCount" }, "requests": { "type": "integer", "minimum": 0 }, "errors": { "type": "integer", "minimum": 0 },
+          "abortedTransfers": { "type": "integer", "minimum": 0 }, "publishes": { "type": "integer", "minimum": 0 },
+          "cache": { "type": "object", "required": ["freshHits", "staleHits", "misses"], "properties": { "freshHits": { "type": "integer", "minimum": 0 }, "staleHits": { "type": "integer", "minimum": 0 }, "misses": { "type": "integer", "minimum": 0 } } },
+          "upstreams": { "type": "object", "required": ["requests", "errors", "timeouts"], "properties": { "requests": { "type": "integer", "minimum": 0 }, "errors": { "type": "integer", "minimum": 0 }, "timeouts": { "type": "integer", "minimum": 0 } } },
+          "storage": { "$ref": "#/components/schemas/StorageSummary" }
+        }
+      },
+      "AnalyticsOverviewResponse": { "type": "object", "required": ["data"], "properties": { "data": { "$ref": "#/components/schemas/AnalyticsOverview" } } },
+      "TimeSeriesPoint": { "type": "object", "required": ["timestamp", "value"], "properties": { "timestamp": { "type": "string", "format": "date-time" }, "value": { "type": "number", "minimum": 0 } } },
+      "TimeSeriesResponse": { "type": "object", "required": ["data"], "properties": { "data": { "type": "array", "items": { "$ref": "#/components/schemas/TimeSeriesPoint" } } } },
+      "TopPackage": {
+        "type": "object", "required": ["packageId", "registry", "packageName", "origin", "value"],
+        "properties": {
+          "packageId": { "type": ["integer", "null"], "format": "int64" }, "registry": { "$ref": "#/components/schemas/RegistryType" }, "packageName": { "type": "string" },
+          "origin": { "$ref": "#/components/schemas/PackageOrigin" }, "downloads": { "type": "integer", "minimum": 0 }, "bytes": { "$ref": "#/components/schemas/ByteCount" },
+          "errors": { "type": "integer", "minimum": 0 }, "value": { "type": "number", "minimum": 0 }
+        }
+      },
+      "TopPackagesResponse": { "type": "object", "required": ["data"], "properties": { "data": { "type": "array", "items": { "$ref": "#/components/schemas/TopPackage" } } } },
+      "UpstreamAnalytics": {
+        "type": "object", "required": ["upstreamId", "registry", "requests", "errors", "timeouts", "staleResponses", "bytes", "averageDurationMs"],
+        "properties": {
+          "upstreamId": { "type": "string" }, "registry": { "$ref": "#/components/schemas/RegistryType" }, "requests": { "type": "integer", "minimum": 0 },
+          "errors": { "type": "integer", "minimum": 0 }, "timeouts": { "type": "integer", "minimum": 0 }, "staleResponses": { "type": "integer", "minimum": 0 },
+          "bytes": { "$ref": "#/components/schemas/ByteCount" }, "averageDurationMs": { "type": "number", "minimum": 0 }
+        }
+      },
+      "UpstreamAnalyticsResponse": { "type": "object", "required": ["data"], "properties": { "data": { "type": "array", "items": { "$ref": "#/components/schemas/UpstreamAnalytics" } } } },
+      "ClientAnalytics": { "type": "object", "required": ["clientFamily", "requests", "downloads", "bytes"], "properties": { "clientFamily": { "type": "string" }, "requests": { "type": "integer", "minimum": 0 }, "downloads": { "type": "integer", "minimum": 0 }, "bytes": { "$ref": "#/components/schemas/ByteCount" } } },
+      "ClientAnalyticsResponse": { "type": "object", "required": ["data"], "properties": { "data": { "type": "array", "items": { "$ref": "#/components/schemas/ClientAnalytics" } } } },
+      "UsageEvent": {
+        "type": "object", "required": ["id", "timestamp", "requestId", "eventType", "registry", "origin", "status", "durationMs", "result"],
+        "properties": {
+          "id": { "type": "integer", "format": "int64", "minimum": 1 }, "timestamp": { "type": "string", "format": "date-time" }, "requestId": { "type": "string" },
+          "eventType": { "$ref": "#/components/schemas/EventType" }, "registry": { "$ref": "#/components/schemas/RegistryType" },
+          "packageId": { "type": ["integer", "null"], "format": "int64" }, "versionId": { "type": ["integer", "null"], "format": "int64" }, "fileId": { "type": ["integer", "null"], "format": "int64" },
+          "packageName": { "type": ["string", "null"] }, "version": { "type": ["string", "null"] }, "origin": { "$ref": "#/components/schemas/EventOrigin" },
+          "status": { "type": "integer", "minimum": 100, "maximum": 599 }, "responseBytes": { "$ref": "#/components/schemas/ByteCount" }, "bytesSent": { "$ref": "#/components/schemas/ByteCount" },
+          "durationMs": { "type": "number", "minimum": 0 }, "clientFamily": { "type": ["string", "null"] }, "clientVersion": { "type": ["string", "null"] },
+          "upstreamId": { "type": ["string", "null"] }, "result": { "$ref": "#/components/schemas/EventResult" }
+        }
+      },
+      "UsageEventListResponse": { "type": "object", "required": ["data", "page"], "properties": { "data": { "type": "array", "items": { "$ref": "#/components/schemas/UsageEvent" } }, "page": { "$ref": "#/components/schemas/Page" } } },
+      "AuditEvent": {
+        "type": "object", "required": ["id", "timestamp", "requestId", "action", "result", "authenticated"],
+        "properties": {
+          "id": { "type": "integer", "format": "int64", "minimum": 1 }, "timestamp": { "type": "string", "format": "date-time" }, "requestId": { "type": "string" },
+          "action": { "type": "string" }, "registry": { "$ref": "#/components/schemas/RegistryType" }, "packageId": { "type": ["integer", "null"], "format": "int64" },
+          "versionId": { "type": ["integer", "null"], "format": "int64" }, "result": { "$ref": "#/components/schemas/EventResult" }, "authenticated": { "type": "boolean" }, "detail": { "type": ["string", "null"] }
+        }
+      },
+      "AuditEventListResponse": { "type": "object", "required": ["data", "page"], "properties": { "data": { "type": "array", "items": { "$ref": "#/components/schemas/AuditEvent" } }, "page": { "$ref": "#/components/schemas/Page" } } },
+      "ErrorEvent": {
+        "type": "object", "required": ["id", "timestamp", "requestId", "message", "status"],
+        "properties": {
+          "id": { "type": "integer", "format": "int64", "minimum": 1 }, "timestamp": { "type": "string", "format": "date-time" }, "requestId": { "type": "string" },
+          "registry": { "$ref": "#/components/schemas/RegistryType" }, "operation": { "$ref": "#/components/schemas/EventType" }, "upstreamId": { "type": ["string", "null"] },
+          "status": { "type": "integer", "minimum": 400, "maximum": 599 }, "errorCode": { "type": ["string", "null"] },
+          "message": { "type": "string", "description": "Sanitized error message without credentials or request bodies." }
+        }
+      },
+      "ErrorEventListResponse": { "type": "object", "required": ["data", "page"], "properties": { "data": { "type": "array", "items": { "$ref": "#/components/schemas/ErrorEvent" } }, "page": { "$ref": "#/components/schemas/Page" } } }
+    }
+  }
+}
