@@ -36,7 +36,10 @@ packages/proxy         Pull-through fetch client and shared response cache
 
 ## Configuration
 
-Copy `.env.example` to `.env` and set at least `API_KEY`.
+Copy `.env.example` to `.env`, or copy `env.json.example` to `env.json`, and set
+at least `API_KEY`. The JSON file is loaded automatically when present; set
+`ENV_JSON=/path/to/file.json` to use a different path. Explicit process
+environment values take precedence over `env.json`.
 
 | Variable | Default | Description |
 | - | - | - |
@@ -60,6 +63,12 @@ Copy `.env.example` to `.env` and set at least `API_KEY`.
 Authentication accepts the key as a Bearer token, as the password of HTTP Basic
 auth, or as the raw `Authorization` value. The username of Basic auth may be
 the owner name or the API key itself.
+
+Only `API_KEY` is required. Optional credentials are `UPSTREAM_NPM_TOKEN` for a
+private npm registry, `UPSTREAM_CONTAINER_USERNAME`/`_PASSWORD` for a private
+OCI registry, and `S3_ACCESS_KEY_ID`/`S3_SECRET_ACCESS_KEY` (plus
+`S3_SESSION_TOKEN` for temporary credentials) when S3 is enabled. S3 credentials
+may be omitted to use the AWS SDK default credential chain.
 
 ## Object storage
 

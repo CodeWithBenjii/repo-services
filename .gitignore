@@ -5,6 +5,7 @@ data/
 *.db-wal
 .env
 .env.local
+env.json
 .DS_Store
 dist/
 *.log

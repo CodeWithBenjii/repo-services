@@ -4,6 +4,9 @@ import { ProxyCache } from "@repo-services/proxy";
 import { ContentStore } from "@repo-services/storage";
 
 import { createApp } from "./app";
+import { loadJsonEnv } from "./env";
+
+loadJsonEnv();
 
 const config = loadConfig();
 
